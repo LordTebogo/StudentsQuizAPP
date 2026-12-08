@@ -53,11 +53,12 @@
 <div class="wrap" id="gateWrap">
   <header class="top">
     <div class="brand-group"><img class="brand-logo" src="/branding/logo" alt="" onerror="this.style.display='none'"><div class="brand-text"><div class="brand">Aroun<span>us</span></div><div class="brand-tagline">Bioscientist</div></div></div>
-    <nav><a href="/">Home</a><a href="/lecturers/lessons">Video lessons</a></nav>
+    <nav><a href="/">Home</a><a href="/lecturers/guide">How to use Tutor</a><a href="/lecturers/lessons">Video lessons</a></nav>
   </header>
   <span class="kicker">Tutor access</span>
   <h1 id="lecturerAuthHeading">Welcome back</h1>
   <p class="lede" id="lecturerAuthIntro">Sign in to manage your assigned modules, quizzes, lessons, and student scripts.</p>
+  <p><a class="btn secondary" href="/lecturers/guide">Read the Tutor guide and quiz JSON instructions</a></p>
   <div class="auth-switch" aria-label="Choose tutor access mode"><button class="active" id="showLecturerSignIn" type="button">Sign in</button><button id="showLecturerRegister" type="button">Create account</button></div>
   <section class="card" id="lecturerSignInCard">
     <h2>Tutor sign-in</h2>
@@ -85,7 +86,7 @@
 <div class="wrap hidden" id="appWrap">
   <header class="top">
     <div class="brand-group"><img class="brand-logo" src="/branding/logo" alt="" onerror="this.style.display='none'"><div class="brand-text"><div class="brand">Aroun<span>us</span></div><div class="brand-tagline">Bioscientist</div></div></div>
-    <nav><a href="/">Home</a><a href="/lecturers/lessons">Video lessons</a><a href="/live">Live lesson</a><a href="/tools/pdf">PDF tools</a><a href="/tools/media">Compress media</a><a href="#" id="lockBtn">Lock</a></nav>
+    <nav><a href="/">Home</a><a href="/lecturers/guide">How to use Tutor</a><a href="/lecturers/lessons">Video lessons</a><a href="/live">Live lesson</a><a href="/tools/pdf">PDF tools</a><a href="/tools/media">Compress media</a><a href="#" id="lockBtn">Lock</a></nav>
   </header>
 
   <main id="pageMain">
@@ -96,7 +97,7 @@
   <div class="card hidden" id="profileCard"><h2>My tutor profile</h2><label for="profileName">Full name</label><input id="profileName" type="text"><label for="profilePhone">Phone</label><input id="profilePhone" type="text"><label for="profileInstitution">Institution</label><input id="profileInstitution" type="text"><label for="profileBio">Professional bio</label><textarea id="profileBio"></textarea><label for="profileUpload">Profile image</label><input id="profileUpload" type="file" accept="image/*"><button class="btn" id="saveProfileBtn">Save profile</button><div id="profileMsg"></div></div>
 
   <section class="card quiz-builder-card" id="quizBuilderCard">
-    <div class="quiz-builder-heading"><div><span class="kicker">Visual quiz builder</span><h2>1. Create a quiz</h2><p class="muted">Build questions with ordinary form fields, preview the student view, then publish.</p></div><button class="btn secondary" id="newQuizBuilderBtn" type="button">New quiz</button></div>
+    <div class="quiz-builder-heading"><div><span class="kicker">Visual quiz builder</span><h2>1. Create a quiz</h2><p class="muted">Build questions with ordinary form fields, preview the student view, then publish. <a href="/lecturers/guide#ordinary">Step-by-step quiz instructions</a></p></div><button class="btn secondary" id="newQuizBuilderBtn" type="button">New quiz</button></div>
 
     <div class="quiz-builder-meta">
       <div><label for="builderQuizTitle">Quiz title</label><input id="builderQuizTitle" type="text" maxlength="200" placeholder="e.g. Cell Biology: Week 1"></div>
@@ -121,7 +122,7 @@
 
     <details class="advanced-quiz-import">
       <summary>Advanced options: import the original JSON format</summary>
-      <p class="muted">This remains available for technical users and existing quiz files.</p>
+      <p class="muted">This remains available for technical users and existing quiz files. <a href="/lecturers/guide#json">See the JSON structure and download examples</a> before importing.</p>
       <label for="moduleCode">Subject</label>
       <select id="moduleCode"><option value="">Choose a module</option></select>
       <label for="uploadQuizTopic">Topic</label><input id="uploadQuizTopic" type="text" maxlength="160" placeholder="e.g. Algebra" required>
