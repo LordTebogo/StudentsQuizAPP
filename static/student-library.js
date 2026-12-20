@@ -255,6 +255,7 @@
     const controller = new AbortController();
     activeRequest = controller;
     state.modules = [];
+    window.dispatchEvent(new Event('arounus:student-modules-loading'));
     byId('moduleMsg').replaceChildren();
     byId('moduleList').innerHTML = '<p class="muted" role="status">Loading your modules…</p>';
     try {
@@ -262,10 +263,12 @@
       if (activeRequest !== controller) return;
       activeRequest = null;
       state.modules = modules;
+      window.dispatchEvent(new CustomEvent('arounus:student-modules', {detail: modules}));
     } catch (error) {
       if (activeRequest !== controller) return;
       activeRequest = null;
       byId('moduleList').replaceChildren();
+      window.dispatchEvent(new Event('arounus:student-modules-error'));
       retryMessage(byId('moduleMsg'), 'Could not load your modules.', loadModules);
       return;
     }
