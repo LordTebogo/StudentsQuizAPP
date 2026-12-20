@@ -87,7 +87,7 @@
       const deleteId = event.target.closest('[data-quiz-delete]')?.dataset.quizDelete;
       if (deleteId) { $('quizSelect').value=deleteId; $('deleteTutorQuizBtn').click(); }
     });
-    app.querySelector('.tutor-command-center')?.remove();
+
     app.querySelector('[data-tutor-view-panel="messages"]')?.remove();
     window.addEventListener('hashchange',()=>{if(['#messages','#lecturerMessagesCard'].includes(location.hash))location.replace('/lecturers/messages')});
     app.querySelector('.profile-strip')?.closest('.card')?.classList.add('hidden');
@@ -100,7 +100,7 @@
     const market=document.createElement('a');market.href='/';market.className='tutor-icon-link';market.textContent='⌂';market.title='Market';market.setAttribute('aria-label','Market');nav.append(market);
     const messages=document.createElement('a');messages.href='/lecturers/messages';messages.className='tutor-icon-link';messages.innerHTML='✉ <span id="tutorUnreadBadge" class="tutor-unread hidden">0</span>';messages.setAttribute('aria-label','Messages');nav.append(messages);
     const editProfile=()=>{$('profileCard').classList.remove('hidden');$('profileCard').scrollIntoView({behavior:'smooth'});};
-    window.ArounusProfileMenu?.mount({role:'lecturer',nav,onEdit:editProfile,onSignOut:()=>window.ArounusProfileMenu.signOut('lecturer')});lock.remove();
+    window.ArounusProfileMenu?.mount({role:'lecturer',nav,onEdit:editProfile,onSignOut:()=>window.ArounusProfileMenu.signOut('lecturer')});lock?.remove();
     if(new URLSearchParams(location.search).get('profile')==='1')editProfile();
     const refreshBadge=async()=>{try{const value=await api('/lecturer/messages/unread',{},true);const badge=$('tutorUnreadBadge');badge.textContent=value.count||0;badge.classList.toggle('hidden',!value.count);}catch(_){}};refreshBadge();setInterval(refreshBadge,60000);
     api('/lecturer/lessons',{},true).then(rows=>{state.lessons=rows;renderTutorQuizLibrary();}).catch(()=>{});
