@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v107";
+const OFFLINE_VERSION = "v108";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -6,6 +6,8 @@ const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
 // Everything required to open every Arounus workspace is downloaded when
 // the app is installed. Keep this list limited to files that ship with the app.
 const APP_SHELL = [
+  "/static/module-live.js", "/static/module-live.css", "/static/live-classroom-entry.js",
+  "/static/student-library.js?v=15", "/static/tutor-workspace.js?v=2",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",
   "/static/chat-ui.js?v=2", "/static/chat-ui.css?v=2", "/static/home-messaging.js?v=2",
@@ -166,6 +168,13 @@ self.addEventListener("fetch", event => {
   // Let the browser stream video (including range requests) without saving
   // an entire promotional video in the installed app's offline cache.
   if (url.origin === self.location.origin && url.pathname === '/static/media/campus-intro.mp4') return;
+  if (url.origin === self.location.origin && (
+    url.pathname.startsWith('/student/live-classrooms/') ||
+    url.pathname.startsWith('/live/classrooms/')
+  )) {
+    event.respondWith(fetch(request, {cache:'no-store'}).catch(() => offlineJson("Live classrooms require an internet connection.")));
+    return;
+  }
 
   if (url.origin !== self.location.origin) {
     if (TRUSTED_EXTERNAL_ORIGINS.has(url.origin)) {

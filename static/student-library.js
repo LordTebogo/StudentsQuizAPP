@@ -140,13 +140,17 @@
         ['quizzes', 'Quizzes', `${quizzes.filter(q => quizSection(q) === 'quizzes').length} available · MCQ and challenging`, '✦'],
         ['tests', 'Tests', `${quizzes.filter(q => quizSection(q) === 'tests').length} available`, '✓'],
         ['exams', 'Examinations', `${quizzes.filter(q => quizSection(q) === 'exams').length} available`, '▣'],
-        ['lessons', 'Lessons', `${lessons.length} available · by topic`, '▶']
+        ['lessons', 'Lessons', `${lessons.length} available · by topic`, '▶'],
+        ...(state.tutorId ? [['live', 'Live classroom', 'Check this tutor live session', '>']] : [])
       ];
       list.innerHTML = sections.map(([key, title, detail, icon]) => {
         const ready = key === 'lessons' ? lessonsReady : assessmentsReady;
         return folder(title, ready ? detail : 'Could not load', key, icon);
       }).join('');
-      list.querySelectorAll('[data-action]').forEach(button => button.onclick = () => show(code, button.dataset.action));
+      list.querySelectorAll('[data-action]').forEach(button => button.onclick = () => {
+        if (button.dataset.action === 'live') return window.openModuleLive(code, state.tutorId);
+        show(code, button.dataset.action);
+      });
       return;
     }
     if (section === 'quizzes' && !sub) {

@@ -6,7 +6,8 @@ const vm = require('node:vm');
 
 const page = fs.readFileSync(path.join(__dirname, '../static/live_lesson.html'), 'utf8');
 const recorderSource = page.slice(page.indexOf('function addRecordingAudioTrack('), page.indexOf('async function sendRecordingNotice('));
-const leavingSource = page.slice(page.indexOf('async function readyToLeaveRecording('), page.indexOf('const savedMeeting='));
+const leavingStart = page.indexOf('async function readyToLeaveRecording(');
+const leavingSource = page.slice(leavingStart, page.indexOf('</script>', leavingStart));
 
 test('live session scripts remain valid JavaScript', () => {
   for (const match of page.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) {

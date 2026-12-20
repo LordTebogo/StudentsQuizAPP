@@ -21,7 +21,7 @@
   const label = c => window.moduleLabel?.(c)||c;
   const norm = v => String(v||'').trim().toLocaleLowerCase();
   const count = (n,w) => n+' '+w+(n===1?'':'s');
-  const views=[['overview','home','Overview'],['assessments','quiz','Assessments'],['create','create','Create quiz'],['marking','mark','Marking'],['learners','people','Learners'],['lessons','video','Lessons']];
+  const views=[['overview','home','Overview'],['assessments','quiz','Assessments'],['create','create','Create quiz'],['marking','mark','Marking'],['learners','people','Learners'],['lessons','video','Lessons'],['live','video','Live classroom']];
   const state={module:'',view:'home',quiz:'',filter:'all',search:'',moduleSearch:'',lessons:[],learners:[],lessonError:'',learnerError:''};
   let shell,sidebar,main,panels={},moduleQuery,homeQuery,homeGrid,moduleList,moduleNav,context,status,queueHost,assessmentHost,learnerHost,lessonHost;
   const rows=()=>typeof tutorQuizRows==='undefined'?[]:tutorQuizRows;
@@ -78,6 +78,7 @@
   function renderOverview(){
     const host=panels.overview,qs=moduleRows();host.replaceChildren(el('div','tw-section-intro','<span class="tw-eyebrow">Module workspace</span><h2>Choose an activity</h2><p>Everything for this module is available here.</p>'));
     const desc={assessments:count(qs.length,'assessment')+' in this module',create:'Build or import a quiz',marking:count(pending(qs),'script')+' waiting for marking',learners:'View enrolled learners',lessons:'Browse and add video lessons'};
+    desc.live='Host a session for this module';
     const grid=el('div','tw-activity-grid');
     views.filter(v=>v[0]!=='overview').forEach(([v,i,t])=>grid.append(button('<span class="tw-tile-icon">'+icon(i)+'</span><strong>'+t+'</strong><small>'+desc[v]+'</small>'+icon('arrow'),()=>go(state.module,v),'tw-activity-tile')));
     host.append(grid);
@@ -169,6 +170,7 @@
     context.querySelector('.tw-breadcrumb').innerHTML='<button type="button" class="tw-crumb">Modules</button>'+(state.module?'<span>/</span><strong>'+esc(state.module)+'</strong><span>/</span><span>'+esc(views.find(v=>v[0]===state.view)?.[2]||'Manage')+'</span>':state.view==='profile'?'<span>/</span><strong>Profile</strong>':'');
     context.querySelector('.tw-crumb').addEventListener('click',()=>go('','home'));
     const lessonLink=panels.lessons.querySelector('.tw-lesson-actions a');if(lessonLink)lessonLink.href='/lecturers/lessons?module='+encodeURIComponent(state.module);
+    panels.live.querySelector('a').href='/live?module='+encodeURIComponent(state.module);
     renderData();
   }
   function install(){
@@ -190,7 +192,7 @@
     const profileNav=el('div','tw-profile-nav');context.append(profileNav);
     window.ArounusProfileMenu?.mount({role:'lecturer',nav:profileNav,onEdit:()=>go('','profile'),onSignOut:()=>window.ArounusProfileMenu.signOut('lecturer')});
     status=el('p','tw-status');status.setAttribute('role','status');status.hidden=true;main.append(context,status);shell.append(sidebar,main);page.append(shell,legacy);
-    ['home','overview','assessments','create','marking','learners','lessons','settings','profile'].forEach(n=>{panels[n]=el('section','tw-panel');panels[n].dataset.panel=n;main.append(panels[n]);});
+    ['home','overview','assessments','create','marking','learners','lessons','live','settings','profile'].forEach(n=>{panels[n]=el('section','tw-panel');panels[n].dataset.panel=n;main.append(panels[n]);});
     panels.home.innerHTML='<div class="tw-welcome"><span class="tw-eyebrow">Tutor workspace</span><h1>Your modules</h1><p>Find a module to create assessments, review work and support learners.</p></div><label class="tw-search tw-home-search">'+icon('search')+'<input type="search" placeholder="Search by module name or code" aria-label="Search by module name or code"></label><div class="tw-home-grid"></div>';
     homeQuery=panels.home.querySelector('input');homeGrid=panels.home.querySelector('.tw-home-grid');
     homeQuery.addEventListener('input',()=>{state.moduleSearch=homeQuery.value;moduleQuery.value=homeQuery.value;renderNavigation();renderHome();});
@@ -207,6 +209,7 @@
     panels.learners.innerHTML='<div class="tw-section-intro"><span class="tw-eyebrow">Module roster</span><h2>Learners</h2><p>Students enrolled in this module.</p></div><div class="tw-card-list"></div>';learnerHost=panels.learners.querySelector('.tw-card-list');
     panels.lessons.innerHTML='<div class="tw-section-intro"><span class="tw-eyebrow">Teaching</span><h2>Lessons</h2><p>Open a lesson or add one to this module.</p></div><div class="tw-lesson-actions"></div><div class="tw-card-list"></div>';
     panels.lessons.querySelector('.tw-lesson-actions').append(el('a','tw-button tw-primary','Add lesson'));lessonHost=panels.lessons.querySelector('.tw-card-list');
+    panels.live.innerHTML='<div class="tw-section-intro"><span class="tw-eyebrow">Teaching</span><h2>Live classroom</h2><p>Start a session for this module and choose whether guests can join.</p></div><a class="tw-button tw-primary">Open live classroom</a>';
     panels.settings.append(button('Back to assessments',()=>go(state.module,'assessments')),detail);
     $('loadStudentsBtn').addEventListener('click',()=>{if(state.quiz)go(state.module,'marking',state.quiz);});
     window.addEventListener('tutor-quiz-copied',()=>go(state.module,'create'));

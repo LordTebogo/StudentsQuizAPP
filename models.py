@@ -520,6 +520,17 @@ class ComradeSrcReply(Base):
 # Quizzes
 # ---------------------------------------------------------------------------
 
+class LiveClassroom(Base):
+    __tablename__ = "live_classrooms"
+
+    id = Column(Integer, primary_key=True)
+    room_code = Column(String(32), nullable=False, unique=True, index=True)
+    module_code = Column(String, nullable=False, index=True)
+    lecturer_id = Column(Integer, ForeignKey("lecturers.id"), nullable=False, index=True)
+    allow_guests = Column(Boolean, nullable=False, default=False)
+    created_at = Column(String, nullable=False)
+
+
 class Quiz(Base):
     __tablename__ = "quizzes"
 

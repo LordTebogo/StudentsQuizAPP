@@ -114,6 +114,7 @@ from models import (
     LessonView,
     Lecturer,
     LecturerModule,
+    LiveClassroom,
     FunPost,
     FunOfficialPost,
     Question,
@@ -8661,6 +8662,110 @@ _live_presentations: dict[str, dict] = {}
 _live_slide_cache: dict[tuple[str, int], bytes] = {}
 
 
+class LiveClassroomCreate(BaseModel):
+    module_code: str
+    allow_guests: bool = False
+
+
+def _live_classroom(db: Session, code: str):
+    return db.query(LiveClassroom).filter(LiveClassroom.room_code == code).first()
+
+
+def _live_classroom_active(classroom) -> bool:
+    return bool(classroom and any(
+        member.get("role") == "lecturer" and member.get("account_id") == classroom.lecturer_id
+        for member in _live_rooms.get(classroom.room_code, {}).values()
+    ))
+
+
+def _live_guest_secret(code: str) -> str:
+    return hmac.new(LECTURER_SESSION_SECRET.encode(), ("live-guest:" + code).encode(), hashlib.sha256).hexdigest()
+
+
+def _live_classroom_info(db: Session, classroom) -> dict:
+    tutor = db.query(Lecturer).filter(Lecturer.id == classroom.lecturer_id).first()
+    return {"room": classroom.room_code, "module_code": classroom.module_code,
+            "module_name": _module_name(classroom.module_code), "tutor_id": classroom.lecturer_id,
+            "tutor_name": tutor.full_name if tutor else "Tutor", "allow_guests": classroom.allow_guests,
+            "active": _live_classroom_active(classroom)}
+
+
+@app.post("/lecturer/live-classrooms")
+def create_live_classroom(payload: LiveClassroomCreate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    code = _require_module_access(db, lecturer, payload.module_code)
+    classroom = LiveClassroom(room_code=secrets.token_hex(12).upper(), module_code=code,
+                              lecturer_id=lecturer.id, allow_guests=payload.allow_guests,
+                              created_at=datetime.now(timezone.utc).isoformat())
+    db.add(classroom)
+    db.commit()
+    db.refresh(classroom)
+    return _live_classroom_info(db, classroom)
+
+
+@app.get("/student/live-classrooms/{module_code}/{tutor_id}")
+def student_live_classrooms(module_code: str, tutor_id: int, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    code = _require_student_module(student, module_code)
+    assigned = db.query(LecturerModule).join(Lecturer, Lecturer.id == LecturerModule.lecturer_id).filter(
+        LecturerModule.module_code == code, LecturerModule.lecturer_id == tutor_id,
+        Lecturer.active.is_(True), Lecturer.approved.is_(True)).first()
+    if not assigned:
+        raise HTTPException(status_code=404, detail="This tutor is not assigned to the module")
+    enrolled = _student_module_codes(student)
+    classrooms = db.query(LiveClassroom).join(Lecturer, Lecturer.id == LiveClassroom.lecturer_id).join(
+        LecturerModule, (LecturerModule.lecturer_id == LiveClassroom.lecturer_id) &
+        (LecturerModule.module_code == LiveClassroom.module_code)).filter(
+        LiveClassroom.module_code.in_(enrolled), Lecturer.active.is_(True), Lecturer.approved.is_(True)).all()
+    active = [_live_classroom_info(db, item) for item in classrooms if _live_classroom_active(item)]
+    selected = next((item for item in active if item["module_code"] == code and item["tutor_id"] == tutor_id), None)
+    alternatives = [item for item in active if item is not selected]
+    alternatives.sort(key=lambda item: (item["module_code"] != code, item["module_name"], item["tutor_name"]))
+    return {"selected": selected, "alternatives": alternatives}
+
+
+@app.get("/live/classrooms/{room_code}/invite")
+def live_classroom_invite(room_code: str, db: Session = Depends(get_db)):
+    classroom = _live_classroom(db, room_code.upper())
+    if not classroom:
+        raise HTTPException(status_code=404, detail="This classroom link was not found")
+    return _live_classroom_info(db, classroom)
+
+
+@app.post("/live/classrooms/{room_code}/guest")
+def join_live_classroom_as_guest(room_code: str, db: Session = Depends(get_db)):
+    classroom = _live_classroom(db, room_code.upper())
+    if not classroom or not _live_classroom_active(classroom) or not classroom.allow_guests:
+        raise HTTPException(status_code=403, detail="This classroom is unavailable to guests")
+    return {"token": issue_token("student", classroom.id, _live_guest_secret(classroom.room_code))}
+
+
+def _authorize_live_participant(db: Session, classroom, role: str, token: str):
+    if not classroom:
+        raise HTTPException(status_code=404, detail="Classroom not found")
+    if role == "guest":
+        try:
+            guest_id = verify_token(token, "student", _live_guest_secret(classroom.room_code))
+        except (ValueError, UnicodeDecodeError):
+            guest_id = None
+        if guest_id != classroom.id or not classroom.allow_guests or not _live_classroom_active(classroom):
+            raise HTTPException(status_code=403, detail="Guests are not allowed in this classroom")
+        return classroom.id, "Guest learner", ""
+    if role == "lecturer":
+        account = db.query(Lecturer).filter(Lecturer.id == _lecturer_id_from_token(token)).first()
+        if not account or not account.active or not account.approved or account.id != classroom.lecturer_id:
+            raise HTTPException(status_code=403, detail="Only the assigned tutor can host this classroom")
+        _require_module_access(db, account, classroom.module_code)
+    elif role == "student":
+        account = db.query(Student).filter(Student.id == _student_id_from_token(token)).first()
+        if not account or not account.active or not account.approved:
+            raise HTTPException(status_code=403, detail="An approved learner account is required")
+        _require_student_module(account, classroom.module_code)
+        if not _live_classroom_active(classroom):
+            raise HTTPException(status_code=409, detail="This tutor has no live session at the moment")
+    else:
+        raise HTTPException(status_code=403, detail="Sign in to join this classroom")
+    return account.id, account.full_name, account.profile_image_url or ""
+
+
 def _live_presentation_payload(deck: Optional[dict]) -> Optional[dict]:
     if not deck or not deck.get("active"):
         return None
@@ -8687,6 +8792,7 @@ async def live_lesson_token(
     screen_only: bool = Form(False),
     x_student_token: Optional[str] = Header(None, alias="X-Student-Token"),
     x_lecturer_token: Optional[str] = Header(None, alias="X-Lecturer-Token"),
+    x_guest_token: Optional[str] = Header(None, alias="X-Live-Guest-Token"),
     db: Session = Depends(get_db),
 ):
     """Issue a short-lived SFU room token; video, audio and chat are not persisted here."""
@@ -8698,29 +8804,22 @@ async def live_lesson_token(
     code = re.sub(r"[^A-Z0-9_-]", "", room_code.upper())[:32]
     if len(code) < 4:
         raise HTTPException(status_code=400, detail="Enter a valid room code")
-    if x_lecturer_token:
-        account = db.query(Lecturer).filter(Lecturer.id == _lecturer_id_from_token(x_lecturer_token)).first()
-        role = "lecturer"
-        valid = bool(account and account.active and account.approved)
-    elif x_student_token:
-        account = db.query(Student).filter(Student.id == _student_id_from_token(x_student_token)).first()
-        role = "student"
-        valid = bool(account and account.active and account.approved)
-    else:
-        account = None; role = ""; valid = False
-    if not valid:
-        raise HTTPException(status_code=403, detail="Your approved learner or tutor account is required")
+    role, token = (("lecturer", x_lecturer_token) if x_lecturer_token else
+                   ("student", x_student_token) if x_student_token else ("guest", x_guest_token))
+    classroom = _live_classroom(db, code)
+    account_id, name, avatar = _authorize_live_participant(db, classroom, role, token or "")
     try:
         from livekit import api
         participant_role = "screen" if screen_only else role
-        identity = f"{participant_role}-{account.id}-{secrets.token_urlsafe(5)}"
+        identity = f"{participant_role}-{account_id}-{secrets.token_urlsafe(5)}"
         access = (api.AccessToken(api_key, api_secret)
             .with_identity(identity)
-            .with_name((account.full_name + (" screen" if screen_only else ""))[:100])
-            .with_attributes({"role": participant_role, "avatar_url": account.profile_image_url or ""})
+            .with_name((name + (" screen" if screen_only else ""))[:100])
+            .with_attributes({"role": participant_role, "avatar_url": avatar})
             .with_grants(api.VideoGrants(room_join=True, room=code, can_publish=True, can_subscribe=not screen_only, can_publish_data=not screen_only))
             .with_room_config(api.RoomConfiguration(max_participants=100, empty_timeout=600, departure_timeout=30)))
-        return {"token": access.to_jwt(), "url": livekit_url, "room": code, "role": role, "name": account.full_name, "avatar_url": account.profile_image_url or "", "capacity": 100}
+        return {"token": access.to_jwt(), "url": livekit_url, "room": code, "role": role, "name": name,
+                "module_code": classroom.module_code, "avatar_url": avatar, "capacity": 100}
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Could not prepare the live lesson") from exc
 
@@ -8875,6 +8974,9 @@ async def lecturer_mute_live_participant(
     code = re.sub(r"[^A-Z0-9_-]", "", room_code.upper())[:32]
     if len(code) < 4 or not identity or not track_sid:
         raise HTTPException(status_code=400, detail="Invalid live participant or room")
+    classroom = _live_classroom(db, code)
+    if not classroom or classroom.lecturer_id != lecturer.id or not _live_classroom_active(classroom):
+        raise HTTPException(status_code=403, detail="Only the hosting tutor can moderate this classroom")
     livekit_url = os.getenv("LIVEKIT_URL", "").strip()
     api_key = os.getenv("LIVEKIT_API_KEY", "").strip()
     api_secret = os.getenv("LIVEKIT_API_SECRET", "").strip()
@@ -8954,19 +9056,13 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
         token = str(auth.get("token", "")); role = str(auth.get("role", ""))
         db = SessionLocal()
         try:
-            if role == "student":
-                account = db.query(Student).filter(Student.id == _student_id_from_token(token)).first()
-                valid = bool(account and account.active and account.approved)
-            elif role == "lecturer":
-                account = db.query(Lecturer).filter(Lecturer.id == _lecturer_id_from_token(token)).first()
-                valid = bool(account and account.active and account.approved)
-            else:
-                valid = False; account = None
-            if not valid:
-                await websocket.send_json({"type": "error", "message": "Your account cannot join this live lesson"})
+            try:
+                account_id, display_name, _ = _authorize_live_participant(db, _live_classroom(db, room_code), role, token)
+            except HTTPException as exc:
+                await websocket.send_json({"type": "error", "message": exc.detail})
                 await websocket.close(code=1008)
                 return
-            display_name = account.full_name[:100]
+            display_name = display_name[:100]
         finally:
             db.close()
 
@@ -8983,7 +9079,7 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
             return
 
         participants = [{"id": existing_id, "name": member["name"], "role": member["role"]} for existing_id, member in room.items()]
-        room[peer_id] = {"socket": websocket, "name": display_name, "role": role, "account_id": account.id}
+        room[peer_id] = {"socket": websocket, "name": display_name, "role": role, "account_id": account_id}
         joined = True
         await websocket.send_json({
             "type": "welcome",
