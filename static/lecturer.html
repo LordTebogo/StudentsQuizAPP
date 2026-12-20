@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="/static/quiz-builder.css">
 <link rel="stylesheet" href="/static/quiz-math-tools.css"><link rel="stylesheet" href="/static/ui.css?v=2">
 <link rel="stylesheet" href="/static/learning-library.css?v=1">
-<link rel="stylesheet" href="/static/tutor-library.css?v=5">
+<link rel="stylesheet" href="/static/tutor-workspace.css?v=1">
 <link rel="stylesheet" href="/static/profile-menu.css?v=1"><script src="/static/profile-menu.js?v=2"></script>
 <link rel="stylesheet" href="/static/module-picker.css?v=1">
 <script type="module">import{MathfieldElement}from"https://cdn.jsdelivr.net/npm/mathlive@0.110.0/+esm";MathfieldElement.fontsDirectory="https://cdn.jsdelivr.net/npm/mathlive@0.110.0/fonts";</script>
@@ -45,7 +45,6 @@
   <link rel="stylesheet" href="/static/mathlive-fonts.css?v=1">
 <script src="/static/app-traffic.js?v=1" defer></script>
 <link rel="stylesheet" href="/static/site-footer.css?v=1">
-<link rel="stylesheet" href="/static/tutor-dashboard.css?v=1">
 </head>
 <body class="tutor-page">
 <script>if(!sessionStorage.getItem('lecturerToken'))location.replace('/?role=lecturer')</script>
@@ -84,7 +83,7 @@
 </div>
 
 <!-- Main lecturer app, hidden until the PIN is verified -->
-<div class="wrap hidden" id="appWrap">
+<div class="wrap hidden" id="appWrap" data-module-workspace>
   <header class="top">
     <div class="brand-group"><img class="brand-logo" src="/branding/logo" alt="" onerror="this.style.display='none'"><div class="brand-text"><div class="brand">Aroun<span>us</span></div><div class="brand-tagline">Bioscientist</div></div></div>
     <nav><a href="/">Home</a><a href="/lecturers/guide">How to use Tutor</a><a href="/lecturers/lessons">Video lessons</a><a href="/live">Live lesson</a><a href="/tools/pdf">PDF tools</a><a href="/tools/media">Compress media</a><a href="#" id="lockBtn">Lock</a></nav>
@@ -437,7 +436,11 @@ $('uploadBtn').addEventListener('click', async () => {
     imagesInput.value = '';
     await loadQuizzes();
     $('quizSelect').value = result.quiz_id;
-    await loadSubmissions(result.quiz_id);
+    if (document.getElementById('appWrap').hasAttribute('data-module-workspace')) {
+      window.dispatchEvent(new CustomEvent('tutor-quiz-published', {detail:result}));
+    } else {
+      await loadSubmissions(result.quiz_id);
+    }
   } catch (err) {
     showMsg(msgBox, `Upload failed: ${err.message}`, 'error');
   } finally {
@@ -488,7 +491,7 @@ async function loadQuizzes() {
       $('loadStudentsBtn').disabled = true;
       $('quizReviewStatus').textContent = 'Upload a quiz before viewing student submissions.';
       renderTutorQuizLibrary();
-      return;
+      return true;
     }
     select.innerHTML = quizzes.map(q => `<option value="${q.id}">${escapeHtml(moduleLabel(q.module_code))} — ${escapeHtml(moduleDisplayTitle(q.title, q.module_code))} · ${escapeHtml(q.assessment_type === 'test' ? 'Test' : q.topic || 'Topic needed')}${q.is_fun ? ` · Fun Quiz (${escapeHtml(q.fun_level)})` : ''}</option>`).join('');
     select._quizModules = Object.fromEntries(quizzes.map(q => [String(q.id), q.module_code]));
@@ -501,10 +504,12 @@ async function loadQuizzes() {
     $('loadStudentsBtn').disabled = !select.value;
     $('quizReviewStatus').textContent = select.value ? 'Ready to load students who took the selected quiz.' : 'Choose a quiz, then load its student submissions.';
     renderTutorQuizLibrary();
+    return true;
   } catch (err) {
     select.innerHTML = '<option value="">Could not load quizzes</option>';
     $('loadStudentsBtn').disabled = true;
     $('quizReviewStatus').textContent = 'Could not load your quiz list.';
+    return false;
   }
 }
 $('refreshQuizzesBtn').addEventListener('click', loadQuizzes);
@@ -539,6 +544,7 @@ $('correctQuizModuleBtn').addEventListener('click', async () => {
   finally { button.disabled = false; }
 });
 $('loadStudentsBtn').addEventListener('click', () => {
+  if (document.getElementById('appWrap').hasAttribute('data-module-workspace')) return;
   const quizId = $('quizSelect').value;
   if (!quizId) return;
   $('gradingCard').classList.add('hidden');
@@ -582,6 +588,7 @@ async function loadSubmissions(quizId, opts = {}) {
 
   try {
     const subs = await api(`/lecturer/quiz/${quizId}/submissions`, {}, true);
+    if (String(currentQuizId) !== String(quizId)) return;
     $('lastCheckedText').textContent = `Last checked: ${formatSAST()}`;
     allSubmissions = subs;
     renderSubmissionsTable();
@@ -636,7 +643,7 @@ function renderSubmissionsTable() {
   body.innerHTML = filtered.map((s, idx) => `
     <tr class="clickable" data-id="${s.id}">
       <td>${idx + 1}</td>
-      <td>${escapeHtml(s.student_name)}</td>
+      <td><button type="button" class="tw-grade-link">${escapeHtml(s.student_name)}</button></td>
       <td>${escapeHtml(s.student_id)}</td>
       <td>${s.total_score} / ${s.max_score}</td>
       <td><span class="badge ${s.fully_marked ? 'done' : 'pending'}">${s.fully_marked ? 'Fully marked' : 'Needs marking'}</span></td>
@@ -780,6 +787,7 @@ $('saveMarksBtn').addEventListener('click', async () => {
     }, true);
     showMsg(msgBox, `Saved. Total score: ${result.total_score}. ${result.fully_marked ? 'Fully marked — student can now see their final result.' : 'Some questions still need marking.'}`, 'ok');
     await loadSubmissions(currentQuizId);
+    await loadQuizzes();
   } catch (err) {
     showMsg(msgBox, `Could not save marks: ${err.message}`, 'error');
   }
@@ -799,13 +807,12 @@ $('downloadOnePdfBtn').addEventListener('click', () => {
   downloadPdf(`/lecturer/submission/${currentSubmissionId}/pdf`, `submission_${currentSubmissionId}_answers.pdf`, $('gradingMsg'));
 });
 </script>
-<script src="/static/experience.js?v=20"></script>
-<script src="/static/quiz-builder.js?v=18"></script>
-<script src="/static/tutor-library.js?v=9"></script>
+<script src="/static/experience.js?v=21"></script>
+<script src="/static/quiz-builder.js?v=19"></script>
+<script src="/static/tutor-workspace.js?v=1"></script>
 <script src="/static/module-picker.js?v=1"></script>
 <script src="/static/loading.js"></script>
 <script src="/static/pwa.js?v=18"></script>
-<script src="/static/tutor-dashboard.js?v=1"></script>
 <footer class="site-footer arounus-footer" aria-label="Arounus footer">
   <div class="arounus-footer__grid">
     <div class="arounus-footer__about">

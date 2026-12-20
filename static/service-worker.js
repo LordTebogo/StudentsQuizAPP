@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v106";
+const OFFLINE_VERSION = "v107";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -23,6 +23,9 @@ const APP_SHELL = [
   "/static/site-footer.css?v=1", "/static/compact-entry.css?v=2",
   "/about", "/static/about.css?v=3", "/static/about.js?v=3", "/static/images/founder-tebogo-manyubele.png",
   "/static/tutor-dashboard.css?v=1", "/static/tutor-dashboard.js?v=1",
+  "/static/tutor-workspace.css?v=1", "/static/tutor-workspace.js?v=1",
+  "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
+  "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
   "/static/student-dashboard.css?v=1", "/static/student-dashboard.js?v=1", "/static/student-library.js?v=13",
   "/static/student-dashboard.css?v=2", "/static/student-dashboard.js?v=2", "/static/student-library.js?v=14",
   "/static/style.css", "/static/ui.css?v=2", "/static/product.css", "/static/theme.css?v=2",

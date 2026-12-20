@@ -255,7 +255,7 @@ ensure_quiz_module_code()
 
 def ensure_learning_topics_schema():
     for table, fields in {
-        "quizzes": {"topic": "VARCHAR(160) DEFAULT ''", "assessment_type": "VARCHAR(8) DEFAULT 'quiz'"},
+        "quizzes": {"topic": "VARCHAR(160) DEFAULT ''", "assessment_type": "VARCHAR(8) DEFAULT 'quiz'", "is_active": "BOOLEAN DEFAULT TRUE NOT NULL"},
         "lessons": {"topic": "VARCHAR(160) DEFAULT ''"},
         "lecturer_quiz_drafts": {"topic": "VARCHAR(160) DEFAULT ''", "assessment_type": "VARCHAR(8) DEFAULT 'quiz'"},
     }.items():
@@ -998,6 +998,10 @@ class LearningTopicChange(BaseModel):
 class QuizOrganizationChange(LearningTopicChange):
     assessment_type: str = "quiz"
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+
+class QuizAvailabilityChange(BaseModel):
+    is_active: bool
 
 
 class QuizGenerationInput(BaseModel):
@@ -2710,7 +2714,18 @@ async def upload_quiz(
 def list_quizzes(lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
     rows = db.query(Quiz).filter(Quiz.lecturer_id == lecturer.id).order_by(Quiz.id.desc()).all()
     counts = dict(db.query(Submission.quiz_id, func.count(func.distinct(Submission.student_id))).join(Quiz, Quiz.id == Submission.quiz_id).filter(Quiz.lecturer_id == lecturer.id).group_by(Submission.quiz_id).all())
-    return [{"id": r.id, "title": r.title, "module_code": r.module_code, "topic": r.topic or "", "assessment_type": r.assessment_type or "quiz", "is_fun": bool(r.is_fun), "fun_level": r.fun_level or "starter", "created_at": r.created_at, "attempt_count": counts.get(r.id, 0)} for r in rows]
+    pending = dict(db.query(Submission.quiz_id, func.count(Submission.id)).join(Quiz, Quiz.id == Submission.quiz_id).filter(Quiz.lecturer_id == lecturer.id, Submission.fully_marked.is_(False)).group_by(Submission.quiz_id).all())
+    return [{"id": r.id, "title": r.title, "module_code": r.module_code, "topic": r.topic or "", "assessment_type": r.assessment_type or "quiz", "is_fun": bool(r.is_fun), "fun_level": r.fun_level or "starter", "created_at": r.created_at, "is_active": bool(r.is_active), "pending_count": pending.get(r.id, 0), "attempt_count": counts.get(r.id, 0)} for r in rows]
+
+
+@app.patch("/lecturer/quizzes/{quiz_id}/availability")
+def lecturer_change_quiz_availability(quiz_id: int, payload: QuizAvailabilityChange,
+                                      lecturer: Lecturer = Depends(require_lecturer_account),
+                                      db: Session = Depends(get_db)):
+    quiz = _require_owned_quiz(db, quiz_id, lecturer)
+    quiz.is_active = payload.is_active
+    db.commit()
+    return {"id": quiz.id, "is_active": bool(quiz.is_active)}
 
 
 @app.delete("/lecturer/quizzes/{quiz_id}")
@@ -2756,6 +2771,7 @@ def lecturer_change_quiz_organization(
 def list_quiz_modules(db: Session = Depends(get_db)):
     rows = (
         db.query(Quiz.module_code, func.count(Quiz.id).label("quiz_count"))
+        .filter(Quiz.is_active.is_(True))
         .group_by(Quiz.module_code).order_by(Quiz.module_code.asc()).all()
     )
     return [{"module_code": code, "module_name": _module_name(code), "quiz_count": count} for code, count in rows]
@@ -2827,6 +2843,8 @@ def list_student_quiz_modules(student: Student = Depends(require_student_account
         if model is Quiz:
             columns.append(model.assessment_type)
         rows = db.query(*columns).filter(model.module_code.in_(assigned))
+        if model is Quiz:
+            rows = rows.filter(Quiz.is_active.is_(True))
         for row in rows:
             item_id, code, topic, title = row[:4]
             module = modules[code]
@@ -2849,7 +2867,7 @@ def student_quiz_opportunities(student: Student = Depends(require_student_accoun
         return []
 
     quizzes = (db.query(Quiz.id, Quiz.title, Quiz.module_code, Quiz.topic, Quiz.created_at, Quiz.is_fun)
-               .filter(Quiz.module_code.in_(assigned), Quiz.questions.any(),
+               .filter(Quiz.module_code.in_(assigned), Quiz.is_active.is_(True), Quiz.questions.any(),
                        (Quiz.assessment_type == "quiz") | (Quiz.assessment_type == "") |
                        (Quiz.assessment_type.is_(None))).all())
     if not quizzes:
@@ -2898,7 +2916,7 @@ def student_module_tutors(module_code: str, student: Student = Depends(require_s
     return [{"id": tutor.id, "full_name": tutor.full_name, "institution": tutor.institution or "",
              "profile_image_url": tutor.profile_image_url,
              "lesson_count": db.query(Lesson).filter(Lesson.module_code == code, Lesson.lecturer_id == tutor.id).count(),
-             "quiz_count": db.query(Quiz).filter(Quiz.module_code == code, Quiz.lecturer_id == tutor.id).count()}
+             "quiz_count": db.query(Quiz).filter(Quiz.module_code == code, Quiz.lecturer_id == tutor.id, Quiz.is_active.is_(True)).count()}
             for tutor in tutors]
 
 
@@ -2916,7 +2934,7 @@ def list_student_lesson_modules(student: Student = Depends(require_student_accou
 
 @app.get("/quizzes/by-module/{module_code}")
 def list_quizzes_by_module(module_code: str, db: Session = Depends(get_db)):
-    rows = (db.query(Quiz).filter(Quiz.module_code == module_code.strip().upper()).order_by(Quiz.id.desc()).all())
+    rows = (db.query(Quiz).filter(Quiz.module_code == module_code.strip().upper(), Quiz.is_active.is_(True)).order_by(Quiz.id.desc()).all())
     return [{"id": q.id, "title": q.title, "module_code": q.module_code, "topic": q.topic or "", "assessment_type": q.assessment_type or "quiz", "is_fun": bool(q.is_fun), "fun_level": q.fun_level or "starter", "created_at": q.created_at} for q in rows]
 
 
@@ -2930,7 +2948,7 @@ def list_student_quizzes_by_module(
     normalized_module = _require_student_module(student, module_code)
     rows = (
         db.query(Quiz)
-        .filter(Quiz.module_code == normalized_module)
+        .filter(Quiz.module_code == normalized_module, Quiz.is_active.is_(True))
         .order_by(Quiz.id.desc())
         .all()
     )
@@ -2983,7 +3001,7 @@ def _shuffled_answer_options(options: list) -> list:
 
 @app.get("/quiz/{quiz_id}")
 def get_quiz(quiz_id: int, db: Session = Depends(get_db)):
-    quiz = db.query(Quiz).filter(Quiz.id == quiz_id).first()
+    quiz = db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.is_active.is_(True)).first()
     if not quiz:
         raise HTTPException(status_code=404, detail="Quiz not found")
 
@@ -3025,7 +3043,7 @@ def get_student_quiz(quiz_id: int, student: Student = Depends(require_student_ac
 
 
 def _fun_question_or_404(db: Session, quiz_id: int, question_id: int) -> tuple[Quiz, Question]:
-    quiz = db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.is_fun.is_(True)).first()
+    quiz = db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.is_fun.is_(True), Quiz.is_active.is_(True)).first()
     question = db.query(Question).filter(Question.id == question_id, Question.quiz_id == quiz_id).first()
     if not quiz or not question:
         raise HTTPException(status_code=404, detail="Fun quiz question not found")
@@ -3088,7 +3106,7 @@ def reveal_fun_quiz_answer(
 
 @app.get("/student/quiz/{quiz_id}/draft")
 def get_quiz_draft(quiz_id: int, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
-    quiz = db.query(Quiz).filter(Quiz.id == quiz_id).first()
+    quiz = db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.is_active.is_(True)).first()
     if not quiz:
         raise HTTPException(status_code=404, detail="Quiz not found")
     _require_student_module(student, quiz.module_code)
@@ -3111,7 +3129,7 @@ def get_quiz_draft(quiz_id: int, student: Student = Depends(require_student_acco
 
 @app.put("/student/quiz/{quiz_id}/draft")
 def save_quiz_draft(quiz_id: int, payload: QuizDraftSave, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
-    quiz = db.query(Quiz).filter(Quiz.id == quiz_id).first()
+    quiz = db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.is_active.is_(True)).first()
     if not quiz:
         raise HTTPException(status_code=404, detail="Quiz not found")
     _require_student_module(student, quiz.module_code)
@@ -3168,7 +3186,7 @@ def delete_quiz_draft(quiz_id: int, student: Student = Depends(require_student_a
 
 @app.post("/quiz/{quiz_id}/submit")
 def submit_quiz(quiz_id: int, submission: QuizSubmission, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
-    quiz = db.query(Quiz).filter(Quiz.id == quiz_id).first()
+    quiz = db.query(Quiz).filter(Quiz.id == quiz_id, Quiz.is_active.is_(True)).first()
     if not quiz:
         raise HTTPException(status_code=404, detail="Quiz not found")
     _require_student_module(student, quiz.module_code)

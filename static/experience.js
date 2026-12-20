@@ -188,7 +188,7 @@
   if (lecturerPortal && !document.getElementById('lecturerStatusGrid')) {
     const status=document.createElement('div');status.id='lecturerStatusGrid';status.className='status-grid';status.innerHTML='<a href="/lecturers"><span>Assess</span><strong>Submissions</strong><small>Review student work</small></a><a href="/live"><span>Teach</span><strong>Live classroom</strong><small>Start or rejoin a room</small></a><a href="/lecturers#lecturerMessagesCard"><span>Support</span><strong>Messages</strong><small>Answer students</small></a>';lecturerPortal.querySelector('.role-grid')?.before(status);
   }
-  if (pagePath.endsWith('/lecturer.html') && document.getElementById('appWrap')) {
+  if (pagePath.endsWith('/lecturer.html') && document.getElementById('appWrap') && !document.getElementById('appWrap').hasAttribute('data-module-workspace')) {
     const app=document.getElementById('appWrap'), workbench=app.querySelector('.lecturer-workbench');
     if(workbench&&!document.querySelector('.tutor-task-nav')){
       const libraryCards=[...workbench.querySelectorAll(':scope > .card')], builder=document.getElementById('quizBuilderCard'), roster=app.querySelector('.lecturer-roster'), messages=document.getElementById('lecturerMessagesCard'), submissions=document.getElementById('submissionsCard'), grading=document.getElementById('gradingCard');

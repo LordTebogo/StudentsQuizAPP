@@ -531,6 +531,7 @@ class Quiz(Base):
     lecturer_id = Column(Integer, ForeignKey("lecturers.id"), index=True)
     is_fun = Column(Boolean, nullable=False, default=False)
     fun_level = Column(String, nullable=False, default="starter")
+    is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(String, nullable=False)  # ISO-8601 UTC string, e.g. "...Z"
 
     questions = relationship(

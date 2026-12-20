@@ -238,7 +238,9 @@
   }
 
   async function loadDraftList(selectId = state.draftId) {
-    const drafts = await api('/lecturer/quiz-drafts', {}, true);
+    const allDrafts = await api('/lecturer/quiz-drafts', {}, true);
+    const drafts = window.TUTOR_WORKSPACE_MODULE
+      ? allDrafts.filter(draft => draft.module_code === window.TUTOR_WORKSPACE_MODULE) : allDrafts;
     const select = byId('quizDraftSelect');
     select.innerHTML = drafts.length
       ? '<option value="">Choose a saved draft</option>' + drafts.map(draft => `<option value="${draft.id}">${html(moduleLabel(draft.module_code) || 'No module')} — ${html(moduleDisplayTitle(draft.title, draft.module_code))} (${draft.question_count})</option>`).join('')
@@ -247,6 +249,7 @@
     byId('loadQuizDraftBtn').disabled = !drafts.length;
     byId('deleteQuizDraftBtn').disabled = !drafts.length;
   }
+  window.refreshTutorQuizDrafts = () => loadDraftList();
 
   function draftPayload() {
     return {
@@ -373,7 +376,7 @@
       replaceQuestions(quiz.questions);
       setDirty(true);
       showBuilderMessage('Quiz copied into the builder. Review it, then save as a draft or publish.');
-      root.scrollIntoView({behavior:'smooth', block:'start'});
+      window.dispatchEvent(new CustomEvent('tutor-quiz-copied'));
     } catch (error) { showBuilderMessage(`Could not duplicate quiz: ${error.message}`, 'error'); }
     finally { button.disabled = false; }
   }
@@ -543,6 +546,7 @@
       byId('shareLink').textContent = link;
       byId('shareBox').classList.remove('hidden');
       showBuilderMessage(`Published “${moduleDisplayTitle(result.title, result.module_code)}” with ${result.num_questions} questions. Students in ${moduleLabel(result.module_code)} can now open it.`);
+      window.dispatchEvent(new CustomEvent('tutor-quiz-published', {detail:result}));
     } catch (error) { showBuilderMessage(`Could not publish quiz: ${error.message}`, 'error'); }
     finally { button.disabled = false; }
   }
