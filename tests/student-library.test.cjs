@@ -207,3 +207,41 @@ test('failed catalogue retries and a lesson outage does not hide quizzes', async
   find('[data-action="tests"]').click();
   assert.match(find('#quizList').textContent, /Activity 3/);
 });
+
+test('search works inside a module and opens matching assessments', async t => {
+  const searchable = [{module_code:bio, module_name:'Applications of Biotechnology', quiz_count:2, lesson_count:1,
+    search_terms:['Enzyme technology', 'Fermentation'],
+    search_items:[{id:37, title:'Enzyme Technology Challenge', topic:'Enzyme technology', type:'quiz'},
+      {id:40, title:'Industrial Biotechnology Test', topic:'Fermentation', type:'test'},
+      {id:9, title:'Fermentation basics', topic:'Fermentation', type:'lesson'}]}];
+  const w = learnerLibrary(t, async path => {
+    if (path === '/student/quiz-modules') return searchable;
+    if (path.includes('/quizzes/')) return [{id:37}, {id:40}];
+    return [];
+  });
+  let opened;
+  w.loadQuiz = id => { opened = id; };
+  await w.loadModules();
+  await w.loadModule(bio);
+  const input = w.document.getElementById('learningSearch');
+  const card = w.document.getElementById('learnerSearchCard');
+  w.document.getElementById('appWrap').classList.remove('hidden');
+  assert.equal(card.closest('.hidden'), null);
+  input.value = 'TECHNOLOGY   enzyme';
+  input.dispatchEvent(new w.Event('input'));
+  const results = w.document.getElementById('learningSearchResults');
+  assert.match(results.textContent, /Enzyme Technology Challenge/);
+  assert.doesNotMatch(results.textContent, /Fermentation basics/);
+  await results.querySelector('button').onclick();
+  assert.equal(opened, 37);
+  assert.equal(input.value, '');
+  input.value = 'fermentation lesson';
+  input.dispatchEvent(new w.Event('input'));
+  assert.equal(results.querySelector('a').getAttribute('href'), '/students/lessons?lesson=9');
+  input.value = 'no-such-material';
+  input.dispatchEvent(new w.Event('input'));
+  assert.match(results.textContent, /No matching/);
+  input.value = '';
+  input.dispatchEvent(new w.Event('input'));
+  assert.ok(results.classList.contains('hidden'));
+});

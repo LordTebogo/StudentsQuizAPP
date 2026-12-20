@@ -49,7 +49,6 @@
     cancelRequest();
     byId('quizListCard').classList.add('hidden');
     byId('moduleCard').classList.remove('hidden');
-    byId('learningSearchCard')?.classList.remove('hidden');
     byId('androidAppCard')?.classList.remove('hidden');
     state.code = state.tutorId = state.section = state.sub = null;
     if (push) syncPath();
@@ -61,7 +60,6 @@
     Object.assign(state, {code, section, sub, tutorId});
     if (push) syncPath();
     byId('moduleCard').classList.add('hidden');
-    byId('learningSearchCard')?.classList.add('hidden');
     byId('androidAppCard')?.classList.add('hidden');
     byId('quizListCard').classList.remove('hidden');
     byId('moduleLabel').textContent = label(code);
@@ -96,7 +94,6 @@
     state.code = code; state.section = section; state.sub = sub;
     if (push) syncPath();
     byId('moduleCard').classList.add('hidden');
-    byId('learningSearchCard')?.classList.add('hidden');
     byId('androidAppCard')?.classList.add('hidden');
     byId('quizListCard').classList.remove('hidden');
     const tutors = state.tutors.get(code) || [];
@@ -174,12 +171,72 @@
       : `<button class="library-item" type="button" data-quiz="${row.id}"><span><strong>${escape(row.title)}</strong><small>${escape(row.topic || label(code))}</small></span><span>${row.completed ? 'Completed' : 'Start →'}</span></button>`).join('') || '<p class="muted">Nothing published here yet.</p>';
     list.querySelectorAll('[data-quiz]').forEach(button => button.onclick = () => loadQuiz(button.dataset.quiz));
   };
+  const searchWords = value => String(value || '').normalize('NFKD')
+    .replace(/\p{M}/gu, '').toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const matchesSearch = (query, ...values) => {
+    const words = searchWords(query);
+    const text = searchWords(values.join(' ')).join(' ');
+    return words.length > 0 && words.every(word => text.includes(word));
+  };
+  const renderSearch = () => {
+    const input = byId('learningSearch'), results = byId('learningSearchResults');
+    if (!input || !results) return;
+    const term = input.value.trim();
+    results.replaceChildren();
+    results.classList.toggle('hidden', !term);
+    if (!term) return;
+    if (!state.modules.length) {
+      results.textContent = 'Learning search is unavailable until your modules load.';
+      return;
+    }
+    const hits = [];
+    for (const module of state.modules) {
+      if (matchesSearch(term, module.module_name, label(module.module_code), module.module_code)) {
+        hits.push({module, type:'module', title:module.module_name || label(module.module_code)});
+      }
+      for (const item of module.search_items || []) {
+        if (matchesSearch(term, module.module_name, module.module_code, item.title, item.topic, item.type)) {
+          hits.push({module, ...item});
+        }
+      }
+    }
+    const summary = document.createElement('p');
+    summary.className = 'muted';
+    summary.textContent = hits.length ? `${hits.length} result(s)${hits.length > 50 ? ' · showing first 50' : ''}` : 'No matching learning material.';
+    results.append(summary);
+    const list = document.createElement('div');
+    list.className = 'library-items';
+    for (const hit of hits.slice(0, 50)) {
+      const item = document.createElement(hit.type === 'lesson' ? 'a' : 'button');
+      item.className = 'library-item';
+      if (hit.type === 'lesson') item.href = `/students/lessons?lesson=${encodeURIComponent(hit.id)}`;
+      else {
+        item.type = 'button';
+        item.onclick = async () => {
+          input.value = '';
+          renderSearch(); renderHome();
+          await openModule(hit.module.module_code);
+          if (hit.type !== 'module' && state.code === hit.module.module_code &&
+              state.quizzes.get(state.code)?.some(row => row.id === hit.id)) loadQuiz(hit.id);
+        };
+      }
+      const title = document.createElement('span');
+      const strong = document.createElement('strong');
+      const detail = document.createElement('small');
+      strong.textContent = hit.title;
+      detail.textContent = [hit.type, hit.module.module_name, hit.topic].filter(Boolean).join(' · ');
+      title.append(strong, detail);
+      item.append(title);
+      list.append(item);
+    }
+    results.append(list);
+  };
   const renderHome = () => {
     const list = byId('moduleList');
     const term = norm(byId('learningSearch')?.value);
     const modules = state.modules.filter(module => !term ||
-      [module.module_name, label(module.module_code), module.module_code, ...(module.search_terms || [])]
-        .some(value => norm(value).includes(term)));
+      matchesSearch(term, module.module_name, label(module.module_code), module.module_code,
+        ...(module.search_terms || [])));
     list.classList.add('library-folder-grid');
     list.innerHTML = modules.map(module => {
       const lessons = module.lesson_count == null ? '' : ` · ${module.lesson_count} lesson(s)`;
@@ -189,7 +246,10 @@
     list.querySelectorAll('[data-action]').forEach(button => button.onclick = () => loadModule(button.dataset.action));
     byId('moduleMsg').textContent = !state.modules.length ? 'Choose your subjects in your profile to see them here.' : !modules.length ? 'No modules match your search.' : '';
   };
-  const search = () => { if (state.modules.length) renderHome(); };
+  const search = () => {
+    renderSearch();
+    if (state.modules.length) renderHome();
+  };
   loadModules = async function () {
     cancelRequest();
     const controller = new AbortController();
@@ -210,6 +270,7 @@
       return;
     }
     renderHome();
+    renderSearch();
     return restorePath();
   };
   const restorePath = () => {
@@ -237,7 +298,9 @@
     [...app.children].find(child => child.tagName === 'H2' && child.textContent === 'Find your quizzes')?.remove();
     [...app.children].find(child => child.classList?.contains('lede'))?.remove();
     app.querySelector('.profile-strip')?.closest('.card')?.classList.add('hidden');
+    const searchCard = byId('learnerSearchCard');
     app.querySelector('header.top').after(byId('moduleCard'));
+    if (searchCard) byId('moduleCard').before(searchCard);
     const nav = app.querySelector('header.top nav');
     nav.replaceChildren();
     const market = document.createElement('a'); market.href = '/'; market.className = 'student-icon-link'; market.textContent = '⌂'; market.setAttribute('aria-label', 'Market'); market.title = 'Market'; nav.append(market);

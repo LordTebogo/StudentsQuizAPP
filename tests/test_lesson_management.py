@@ -71,6 +71,12 @@ class LessonManagementTest(unittest.TestCase):
         self.assertIn("Original", module["search_terms"])
         self.assertNotIn("Practice CHEMISTRY", module["search_terms"])
         self.assertNotIn("Description", module["search_terms"])
+        self.assertTrue(any(item["title"] == "Practice BIO101" and item["type"] == "quiz"
+                            for item in module["search_items"]))
+        self.assertTrue(any(item["title"] == "Original" and item["type"] == "lesson"
+                            for item in module["search_items"]))
+        self.assertFalse(any(item["title"] == "Practice CHEMISTRY"
+                             for item in module["search_items"]))
 
     def test_quiz_subject_correction_requires_owner_and_no_submissions(self):
         with main.SessionLocal() as db:

@@ -2817,17 +2817,25 @@ def list_student_quiz_modules(student: Student = Depends(require_student_account
         return []
     modules = {
         code: {"module_code": code, "module_name": _module_name(code),
-               "quiz_count": 0, "lesson_count": 0, "search_terms": set()}
+               "quiz_count": 0, "lesson_count": 0, "search_terms": set(),
+               "search_items": []}
         for code in sorted(assigned)
     }
     # Two projections for the whole account, independent of the number of modules.
     for model, count_key in ((Quiz, "quiz_count"), (Lesson, "lesson_count")):
-        rows = (db.query(model.module_code, model.topic, model.title)
-                .filter(model.module_code.in_(assigned)))
-        for code, topic, title in rows:
+        columns = [model.id, model.module_code, model.topic, model.title]
+        if model is Quiz:
+            columns.append(model.assessment_type)
+        rows = db.query(*columns).filter(model.module_code.in_(assigned))
+        for row in rows:
+            item_id, code, topic, title = row[:4]
             module = modules[code]
             module[count_key] += 1
             module["search_terms"].update(value for value in (topic, title) if value)
+            module["search_items"].append({
+                "id": item_id, "title": title, "topic": topic or "",
+                "type": (row[4] or "quiz") if model is Quiz else "lesson",
+            })
     return [{**module, "search_terms": sorted(module["search_terms"])}
             for module in modules.values()]
 

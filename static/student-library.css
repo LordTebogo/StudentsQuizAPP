@@ -21,3 +21,10 @@
 #androidAppCard .android-download-actions { display:flex; align-items:center; flex-wrap:wrap; gap:12px 20px; margin-top:20px; }
 #androidAppCard .android-download-actions .btn { margin:0; }
 #androidAppCard .android-download-note { font-size:.86rem; color:#adbed4; }
+
+#learnerSearchCard { margin-top: 22px; }
+#learnerSearchCard .module-search { display: block; max-width: none; }
+#learnerSearchCard .module-search span { display: block; margin-bottom: 6px; font-weight: 700; }
+#learnerSearchCard .module-search input { padding: 12px 14px; }
+#learningSearchResults { margin-top: 12px; }
+#learningSearchResults.hidden, #learnerSearchCard.hidden { display: none !important; }
