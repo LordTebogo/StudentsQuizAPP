@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {summariseProgress, recentResults} = require('../static/student-dashboard.js');
+const {summariseProgress, selectQuizOpportunities} = require('../static/student-dashboard.js');
 
 test('progress counts distinct available assessments in assigned modules', () => {
   const modules = [
@@ -25,13 +25,15 @@ test('loading and empty states do not report invented progress', () => {
   assert.deepEqual(summariseProgress([], []), {modules: 0, lessons: 0, submitted: 0, total: 0, percent: 0});
 });
 
-test('recent results are sorted without changing the source', () => {
+test('saved quizzes take priority, then newest uploads, without duplicates', () => {
   const rows = [
-    {quiz_id: 1, submitted_at: '2026-12-01T10:00:00Z'},
-    {quiz_id: 2, submitted_at: '2026-12-19T10:00:00Z'},
-    {quiz_id: 3, submitted_at: '2026-12-10T10:00:00Z'}
+    {id: 1, module_code: 'BIO', status: 'new', created_at: '2026-12-20T10:00:00Z'},
+    {id: 2, module_code: 'BIO', status: 'resume', draft_updated_at: '2026-12-01T10:00:00Z'},
+    {id: 3, module_code: 'BIO', status: 'new', created_at: '2026-12-19T10:00:00Z'},
+    {id: 1, module_code: 'BIO', status: 'new', created_at: '2026-12-20T10:00:00Z'},
+    {id: 4, module_code: 'BIO', status: 'completed'}
   ];
-  assert.deepEqual(recentResults(rows, 2).map(row => row.quiz_id), [2, 3]);
-  assert.deepEqual(rows.map(row => row.quiz_id), [1, 2, 3]);
-  assert.deepEqual(recentResults(null, 3), []);
+  assert.deepEqual(selectQuizOpportunities(rows, 3).map(row => row.id), [2, 1, 3]);
+  assert.deepEqual(rows.map(row => row.id), [1, 2, 3, 1, 4]);
+  assert.deepEqual(selectQuizOpportunities(null, 3), []);
 });

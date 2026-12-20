@@ -2840,6 +2840,55 @@ def list_student_quiz_modules(student: Student = Depends(require_student_account
             for module in modules.values()]
 
 
+@app.get("/student/quiz-opportunities")
+def student_quiz_opportunities(student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    # Only return published quizzes the learner can open. Drafts take priority,
+    # including a saved retake of a previously submitted quiz.
+    assigned = _student_module_codes(student)
+    if not assigned:
+        return []
+
+    quizzes = (db.query(Quiz.id, Quiz.title, Quiz.module_code, Quiz.topic, Quiz.created_at, Quiz.is_fun)
+               .filter(Quiz.module_code.in_(assigned), Quiz.questions.any(),
+                       (Quiz.assessment_type == "quiz") | (Quiz.assessment_type == "") |
+                       (Quiz.assessment_type.is_(None))).all())
+    if not quizzes:
+        return []
+
+    submitted = {quiz_id for (quiz_id,) in
+                 db.query(Submission.quiz_id).join(Quiz, Submission.quiz_id == Quiz.id)
+                 .filter(Submission.student_id == student.student_number,
+                         Quiz.module_code.in_(assigned)).distinct().all()}
+    drafts = dict(db.query(QuizDraft.quiz_id, QuizDraft.updated_at)
+                  .join(Quiz, QuizDraft.quiz_id == Quiz.id)
+                  .filter(QuizDraft.student_id == student.id, Quiz.module_code.in_(assigned)).all())
+
+    opportunities = []
+    for quiz_id, title, code, topic, created_at, is_fun in quizzes:
+        if quiz_id in submitted and quiz_id not in drafts:
+            continue
+        opportunities.append({
+            "id": quiz_id, "title": title, "module_code": code, "topic": topic or "",
+            "created_at": created_at, "is_fun": bool(is_fun),
+            "status": "resume" if quiz_id in drafts else "new",
+            "draft_updated_at": drafts.get(quiz_id),
+        })
+
+    def timestamp(value):
+        try:
+            parsed = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=timezone.utc).timestamp() if parsed.tzinfo is None else parsed.timestamp()
+        except (ValueError, TypeError, OverflowError):
+            return 0
+
+    opportunities.sort(key=lambda item: (
+        item["status"] == "resume",
+        timestamp(item["draft_updated_at"] if item["status"] == "resume" else item["created_at"]),
+        item["id"],
+    ), reverse=True)
+    return opportunities[:3]
+
+
 @app.get("/student/module-tutors/{module_code}")
 def student_module_tutors(module_code: str, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
     code = _require_student_module(student, module_code)

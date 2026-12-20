@@ -287,6 +287,12 @@
     }
     return openModule(code, {section, sub, tutorId, push:false});
   };
+  window.openStudentDashboardQuiz = async function (quiz) {
+    const code = quiz.module_code;
+    await openModule(code, {section: 'quizzes', sub: quiz.is_fun ? 'fun' : 'normal'});
+    if (state.code !== code || activeRequest) return;
+    return loadQuiz(quiz.id);
+  };
   loadModule = code => openModule(code);
   document.addEventListener('DOMContentLoaded', () => {
     if (location.hash === '#studentBottomMessages') {location.replace('/students/messages');return;}

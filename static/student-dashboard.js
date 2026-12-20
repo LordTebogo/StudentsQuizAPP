@@ -18,13 +18,22 @@
     const count = Math.min(submitted.size, total);
     return {modules: modules.length, lessons: lessons, submitted: count, total: total, percent: total ? Math.round(count / total * 100) : 0};
   }
-  function recentResults(results, limit) {
-    if (!Array.isArray(results)) return [];
-    return results.slice().sort(function (a, b) {
-      return (Date.parse(b.submitted_at) || 0) - (Date.parse(a.submitted_at) || 0);
+  function selectQuizOpportunities(rows, limit) {
+    if (!Array.isArray(rows)) return [];
+    const seen = new Set();
+    return rows.filter(function (row) {
+      if (!row || row.id == null || !row.module_code || !['resume', 'new'].includes(row.status)) return false;
+      const id = String(row.id);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    }).sort(function (a, b) {
+      if (a.status !== b.status) return a.status === 'resume' ? -1 : 1;
+      const date = function (row) { return Date.parse(row.status === 'resume' ? row.draft_updated_at : row.created_at) || 0; };
+      return date(b) - date(a) || Number(b.id) - Number(a.id);
     }).slice(0, limit);
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {summariseProgress, recentResults};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {summariseProgress, selectQuizOpportunities};
   if (typeof document === 'undefined') return;
 
   const paths = {
@@ -74,9 +83,9 @@
       '<a href="/students/lessons" class="sd-action"><span class="sd-action-icon sd-lilac">' + icon('lessons') + '</span><span><strong>Video lessons</strong><small>Browse learning videos</small></span></a>' +
       '<button type="button" class="sd-action" data-sd-action="results"><span class="sd-action-icon sd-mint">' + icon('results') + '</span><span><strong>My results</strong><small>Review scores and scripts</small></span></button>' +
       '<a href="/students/messages" class="sd-action"><span class="sd-action-icon sd-lilac">' + icon('messages') + '</span><span><strong>Messages</strong><small>Contact your tutors</small></span></a></div></section>' +
-      '<section class="sd-recent" aria-labelledby="sdRecentTitle"><div class="sd-section-heading"><div><h3 id="sdRecentTitle">Recent results</h3><p>Your latest assessment submissions.</p></div>' +
-      '<button type="button" class="sd-text-button" data-sd-action="results">All results <span aria-hidden="true">→</span></button></div>' +
-      '<div id="sdRecentList" aria-live="polite"><p class="sd-empty">Loading results…</p></div></section>';
+      '<section class="sd-recent sd-opportunities" aria-labelledby="sdQuizTitle" hidden>' +
+      '<div class="sd-section-heading"><div><h3 id="sdQuizTitle">Quizzes to attempt</h3><p>Continue a saved quiz or start a newly published one.</p></div></div>' +
+      '<div id="sdQuizList" aria-live="polite"></div></section>';
     (search || moduleCard).before(home);
 
     function goHome(target) {
@@ -164,7 +173,11 @@
         else link.removeAttribute('aria-current');
       });
     }
+    let wasQuizFocused = app.classList.contains('quiz-focus');
     function syncView() {
+      const focused = app.classList.contains('quiz-focus');
+      if (wasQuizFocused && !focused && state.studentId) loadOpportunities();
+      wasQuizFocused = focused;
       const onHome = !moduleCard.classList.contains('hidden') && !app.classList.contains('quiz-focus');
       home.hidden = !onHome;
       const active = onHome ? 'home' : 'modules';
@@ -210,35 +223,52 @@
       } else {
         byId('sdProgressText').textContent = state.moduleError || state.resultError ? 'Progress could not be loaded.' : 'Loading progress…';
       }
-      const list = byId('sdRecentList');
+    }
+    let opportunityRequest = null;
+    const opportunityPanel = home.querySelector('.sd-opportunities');
+    function renderOpportunities(rows) {
+      const list = document.getElementById('sdQuizList');
       list.replaceChildren();
-      if (state.resultError) {
-        const message = document.createElement('p');
-        message.className = 'sd-empty';
-        message.textContent = 'Could not load results. ';
-        const retry = document.createElement('button');
-        retry.type = 'button'; retry.className = 'sd-text-button'; retry.textContent = 'Try again';
-        retry.addEventListener('click', function () { loadResults(state.studentId); });
-        message.appendChild(retry); list.appendChild(message);
-      } else if (!state.results || !state.results.length) {
-        const message = document.createElement('p');
-        message.className = 'sd-empty';
-        message.textContent = state.results ? 'Your submitted assessments will appear here.' : 'Loading results…';
-        list.appendChild(message);
-      } else {
-        recentResults(state.results, 3).forEach(function (result) {
-          const row = document.createElement('div'); row.className = 'sd-result-row';
-          const description = document.createElement('div');
-          const title = document.createElement('strong'); title.textContent = result.quiz_title || 'Assessment';
-          const detail = document.createElement('small');
-          const date = new Date(result.submitted_at);
-          detail.textContent = [result.module_code, Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'})].filter(Boolean).join(' · ');
-          description.append(title, detail);
-          const score = document.createElement('span');
-          score.className = 'sd-result-status' + (result.fully_marked ? ' is-final' : '');
-          score.textContent = result.fully_marked ? result.total_score + ' / ' + result.max_score : 'Awaiting marking';
-          row.append(description, score); list.appendChild(row);
+      const selected = selectQuizOpportunities(rows, 3);
+      opportunityPanel.hidden = !selected.length;
+      selected.forEach(function (quiz) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'sd-quiz-row';
+        const description = document.createElement('span');
+        const title = document.createElement('strong'); title.textContent = quiz.title || 'Quiz';
+        const detail = document.createElement('small');
+        const date = new Date(quiz.status === 'resume' ? quiz.draft_updated_at : quiz.created_at);
+        const dateLabel = Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'});
+        detail.textContent = [quiz.module_code, dateLabel && (quiz.status === 'resume' ? 'Saved ' : 'Uploaded ') + dateLabel].filter(Boolean).join(' · ');
+        description.append(title, detail);
+        const action = document.createElement('span');
+        action.className = 'sd-quiz-status' + (quiz.status === 'resume' ? ' is-resume' : '');
+        action.textContent = quiz.status === 'resume' ? 'Resume →' : 'Start →';
+        button.append(description, action);
+        button.addEventListener('click', async function () {
+          if (!window.openStudentDashboardQuiz) return;
+          button.disabled = true;
+          try { await window.openStudentDashboardQuiz(quiz); }
+          catch (_) { action.textContent = 'Try again'; }
+          finally { button.disabled = false; }
         });
+        list.appendChild(button);
+      });
+    }
+    async function loadOpportunities() {
+      if (!state.studentId) return;
+      opportunityRequest?.abort();
+      const controller = new AbortController();
+      opportunityRequest = controller;
+      try {
+        const response = await fetch('/student/quiz-opportunities', {
+          headers: {'X-Student-Token': sessionStorage.getItem('studentToken') || ''}, signal: controller.signal
+        });
+        if (!response.ok) throw new Error('Quiz list unavailable');
+        const rows = await response.json();
+        if (opportunityRequest === controller) renderOpportunities(rows);
+      } catch (_) {
+        if (opportunityRequest === controller && !controller.signal.aborted) renderOpportunities([]);
       }
     }
     async function loadResults(studentId) {
@@ -270,7 +300,7 @@
       const id = currentStudent.student_number;
       const first = String(currentStudent.full_name || '').trim().split(/\s+/)[0];
       if (first) document.getElementById('sdGreeting').textContent = 'Welcome, ' + first;
-      if (id && id !== state.studentId) { state.studentId = id; loadResults(id); }
+      if (id && id !== state.studentId) { state.studentId = id; loadResults(id); loadOpportunities(); }
     }
     const summary = document.getElementById('studentSummary');
     if (summary) new MutationObserver(syncProfile).observe(summary, {childList: true, subtree: true, characterData: true});
@@ -298,6 +328,7 @@
       const mark = document.createElement('span'); mark.className = 'sd-search-icon'; mark.innerHTML = icon('search');
       searchLabel.appendChild(mark);
     }
+    window.addEventListener('focus', loadOpportunities);
     syncProfile();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialise);

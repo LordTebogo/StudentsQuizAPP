@@ -5,7 +5,7 @@
 <link rel="stylesheet" href="/static/learning-library.css?v=1">
 <link rel="stylesheet" href="/static/student-library.css?v=6">
 <link rel="stylesheet" href="/static/profile-menu.css?v=1"><script src="/static/profile-menu.js?v=2"></script>
-<link rel="stylesheet" href="/static/student-dashboard.css?v=1">
+<link rel="stylesheet" href="/static/student-dashboard.css?v=2">
 </head>
 <script>if(sessionStorage.getItem('studentToken'))document.documentElement.classList.add('student-session-loading')</script>
 <body class="student-page">
@@ -155,8 +155,8 @@ $('downloadNewBtn').addEventListener('click',()=>downloadScript(currentSubmissio
 document.addEventListener('DOMContentLoaded', () => {
   if(token)api('/student/me',{},true).then(enterApp).catch(()=>{sessionStorage.removeItem('studentToken');token=null;location.replace('/?role=learner')});
 }, {once:true});
-</script><script src="/static/student-library.js?v=13"></script>
-<script src="/static/student-dashboard.js?v=1"></script><footer class="site-footer arounus-footer" aria-label="Arounus footer">
+</script><script src="/static/student-library.js?v=14"></script>
+<script src="/static/student-dashboard.js?v=2"></script><footer class="site-footer arounus-footer" aria-label="Arounus footer">
   <div class="arounus-footer__grid">
     <div class="arounus-footer__about">
       <a class="arounus-footer__brand" href="/" aria-label="Arounus home"><img src="/branding/logo" alt="" width="44" height="44" loading="lazy"><span>Aroun<strong>us</strong><small>Around us</small></span></a>
