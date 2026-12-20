@@ -1,12 +1,13 @@
 /* Entry to a module classroom or a shared invitation. */
 async function initLiveClassroomEntry() {
   const card = $('joinCard'), title = $('joinTitle'), intro = $('joinIntro');
+  const legacyActions = card.querySelector('.join-actions');
+  legacyActions.hidden = true;
   const controls = document.createElement('div');
-  controls.className = 'join-actions';
+  controls.className = 'join-actions entry-actions';
   card.insertBefore(controls, $('joinMessage'));
   card.querySelector('label[for="roomCode"]').hidden = true;
   card.querySelector('.room-row').hidden = true;
-  card.querySelector('.join-actions').hidden = true;
   $('prejoinPanel').hidden = true;
   const button = (label, fn) => {
     const b = document.createElement('button');
@@ -37,6 +38,22 @@ async function initLiveClassroomEntry() {
       fail(error); link('Exit', '/'); return;
     }
     title.textContent = info.module_name;
+    if (role === 'lecturer') {
+      try {
+        const profile = await request('/lecturer/me', {headers:{'X-Lecturer-Token':lecturerToken}});
+        if (profile.id === info.tutor_id) {
+          intro.textContent = 'Opening your classroom.';
+          button('Try opening again', () => join(false));
+          link('Back to workspace', '/lecturers');
+          await join(false);
+        } else {
+          intro.textContent = 'This classroom belongs to another tutor.';
+          link('Start your own classroom', '/live');
+          link('Back to workspace', '/lecturers');
+        }
+      } catch (error) { fail(error); link('Sign in again', '/?role=lecturer'); }
+      return;
+    }
     if (!info.active) {
       intro.textContent = 'This tutor has no live session at the moment. Please consult your tutor.';
       button('Check again', () => location.reload());
@@ -106,5 +123,5 @@ async function initLiveClassroomEntry() {
     });
     start.disabled = !select.options.length;
     link('Back to workspace', '/lecturers');
-  } catch (error) { fail(error); link('Back to workspace', '/lecturers'); }
+  } catch (error) { fail(error); link('Sign in again', '/?role=lecturer'); link('Back to workspace', '/lecturers'); }
 }

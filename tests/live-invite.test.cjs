@@ -4,6 +4,13 @@ const invite = require('../static/live-invite.js');
 
 const origin = 'https://bioscientistapp.com';
 
+test('the active tutor account takes precedence over a saved learner session', () => {
+  assert.equal(invite.accountRole('lecturer', 'tutor', 'student', true), 'lecturer');
+  assert.equal(invite.accountRole('student', 'tutor', 'student', true), 'student');
+  assert.equal(invite.accountRole(null, '', '', true), 'guest');
+  assert.equal(invite.accountRole('lecturer', '', 'student', false), 'student');
+});
+
 test('a classroom invitation survives sign in', () => {
   const live = new URL(invite.shareUrl(origin, 'bio101-live'));
   assert.equal(live.pathname + live.search, '/live?room=BIO101-LIVE');

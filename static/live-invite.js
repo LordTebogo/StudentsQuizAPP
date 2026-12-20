@@ -35,7 +35,15 @@
     return code ? `${origin}/live?room=${encodeURIComponent(code)}` : '';
   }
 
-  const api = {roomCode, destination, loginUrl, postLoginUrl, shareUrl};
+  function accountRole(activeRole, lecturerToken, studentToken, guestMatches) {
+    if (activeRole === 'lecturer' && lecturerToken) return 'lecturer';
+    if (activeRole === 'student' && studentToken) return 'student';
+    if (lecturerToken) return 'lecturer';
+    if (studentToken) return 'student';
+    return guestMatches ? 'guest' : '';
+  }
+
+  const api = {roomCode, destination, loginUrl, postLoginUrl, shareUrl, accountRole};
   root.NucleoLiveInvite = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

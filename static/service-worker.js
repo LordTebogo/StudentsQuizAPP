@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v108";
+const OFFLINE_VERSION = "v109";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -6,7 +6,7 @@ const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
 // Everything required to open every Arounus workspace is downloaded when
 // the app is installed. Keep this list limited to files that ship with the app.
 const APP_SHELL = [
-  "/static/module-live.js", "/static/module-live.css", "/static/live-classroom-entry.js",
+  "/static/module-live.js", "/static/module-live.css", "/static/live-classroom-entry.js?v=2", "/static/live-invite.js?v=2",
   "/static/student-library.js?v=15", "/static/tutor-workspace.js?v=2",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",

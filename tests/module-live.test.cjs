@@ -40,6 +40,10 @@ test('tutor entry selects the module and asks about guest access', async () => {
   await w.initLiveClassroomEntry();
   assert.equal(w.document.querySelector('select').value, 'CHE101');
   assert.ok(w.document.querySelector('input[type=checkbox]'));
-  assert.match(w.document.querySelectorAll('.join-actions')[1].textContent, /Start classroom/);
+  assert.equal(w.document.querySelector('#joinTitle').textContent, 'Start a live classroom');
+  assert.equal(w.document.querySelector('.entry-actions').hidden, false);
+  assert.equal(w.document.querySelector('#joinCard > .join-actions').hidden, true);
+  assert.match(w.document.querySelector('.entry-actions').textContent, /Start classroom/);
+  assert.equal(w.document.querySelector('.entry-actions button').disabled, false);
   w.close();
 });
