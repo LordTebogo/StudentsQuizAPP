@@ -51,6 +51,27 @@ class LessonManagementTest(unittest.TestCase):
             db.commit()
             self.lesson_id = lesson.id
 
+    def test_module_index_counts_and_search_are_limited_to_enrolled_modules(self):
+        with main.SessionLocal() as db:
+            for code in ("BIO101", "CHEMISTRY"):
+                db.add(Quiz(title=f"Practice {code}", topic="Enzymes", module_code=code,
+                            lecturer_id=self.owner_id, created_at="2026-10-01T00:00:00Z"))
+            db.commit()
+            quiz_count = db.query(Quiz).filter_by(module_code="BIO101").count()
+            lesson_count = db.query(Lesson).filter_by(module_code="BIO101").count()
+        response = self.client.get("/student/quiz-modules", headers=self.student_headers)
+        self.assertEqual(response.status_code, 200)
+        modules = {row["module_code"]: row for row in response.json()}
+        self.assertNotIn("CHEMISTRY", modules)
+        module = modules["BIO101"]
+        self.assertEqual(module["quiz_count"], quiz_count)
+        self.assertEqual(module["lesson_count"], lesson_count)
+        self.assertIn("Practice BIO101", module["search_terms"])
+        self.assertIn("Enzymes", module["search_terms"])
+        self.assertIn("Original", module["search_terms"])
+        self.assertNotIn("Practice CHEMISTRY", module["search_terms"])
+        self.assertNotIn("Description", module["search_terms"])
+
     def test_quiz_subject_correction_requires_owner_and_no_submissions(self):
         with main.SessionLocal() as db:
             quiz = Quiz(title="Chemistry review", module_code="BIO101", lecturer_id=self.owner_id, created_at="2026-10-01T00:00:00Z")

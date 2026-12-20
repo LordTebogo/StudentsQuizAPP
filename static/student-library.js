@@ -2,11 +2,11 @@
 (() => {
   const byId = id => document.getElementById(id);
   const state = {modules: [], quizzes: new Map(), lessons: new Map(), tutors: new Map(), code: null, tutorId: null, section: null, sub: null};
-  const label = code => window.moduleLabel?.(code) || code;
+  const label = code => typeof window.moduleLabel === 'function' ? window.moduleLabel(code) : code;
   const clean = value => String(value || '').trim();
   const norm = value => clean(value).toLocaleLowerCase();
   const escape = value => escapeHtml(value);
-  const folder = (title, detail, action, icon = '▤') => `<button class="library-folder" type="button" data-action="${action}"><span class="folder-mark" aria-hidden="true">${icon}</span><span><strong>${escape(title)}</strong><small>${escape(detail)}</small></span></button>`;
+  const folder = (title, detail, action, icon = '▤') => `<button class="library-folder" type="button" data-action="${escape(action).replaceAll('"', '&quot;')}"><span class="folder-mark" aria-hidden="true">${icon}</span><span><strong>${escape(title)}</strong><small>${escape(detail)}</small></span></button>`;
   const pdfCard = () => '<a class="library-folder" href="/tools/pdf"><span class="folder-mark" aria-hidden="true">▤</span><span><strong>PDF tools</strong><small>Open your PDF tools</small></span></a>';
   const syncPath = () => {
     const url = new URL(location.href);
@@ -20,7 +20,77 @@
   const quizSection = q => q.assessment_type === 'exam' ? 'exams' : q.assessment_type === 'test' ? 'tests' : 'quizzes';
   const queryLessons = code => (state.lessons.get(code) || []).filter(item => !state.tutorId || Number(item.lecturer_id) === state.tutorId);
   const queryQuizzes = code => (state.quizzes.get(code) || []).filter(item => !state.tutorId || Number(item.lecturer_id) === state.tutorId);
-  const home = (push = true) => {byId('quizListCard').classList.add('hidden'); byId('moduleCard').classList.remove('hidden'); byId('learningSearchCard')?.classList.remove('hidden'); byId('androidAppCard')?.classList.remove('hidden'); state.code = null; state.tutorId = null; state.section = null; state.sub = null; if(push)syncPath();};
+  const requestList = async (path, signal) => {
+    const rows = await api(path, {signal}, true);
+    if (!Array.isArray(rows)) throw new Error('Expected a list');
+    return rows;
+  };
+  const retryMessage = (container, message, retry) => {
+    const notice = document.createElement('div');
+    notice.className = 'msg error';
+    notice.setAttribute('role', 'alert');
+    notice.textContent = message + ' ';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn secondary';
+    button.textContent = 'Try again';
+    button.onclick = retry;
+    notice.append(button);
+    container.replaceChildren(notice);
+  };
+
+  // Only one module is active. A late response must never reopen a previous view.
+  let activeRequest;
+  const cancelRequest = () => {
+    activeRequest?.abort();
+    activeRequest = null;
+  };
+  const home = (push = true) => {
+    cancelRequest();
+    byId('quizListCard').classList.add('hidden');
+    byId('moduleCard').classList.remove('hidden');
+    byId('learningSearchCard')?.classList.remove('hidden');
+    byId('androidAppCard')?.classList.remove('hidden');
+    state.code = state.tutorId = state.section = state.sub = null;
+    if (push) syncPath();
+  };
+  const openModule = async (code, {section = null, sub = null, tutorId = null, push = true} = {}) => {
+    cancelRequest();
+    const controller = new AbortController();
+    activeRequest = controller;
+    Object.assign(state, {code, section, sub, tutorId});
+    if (push) syncPath();
+    byId('moduleCard').classList.add('hidden');
+    byId('learningSearchCard')?.classList.add('hidden');
+    byId('androidAppCard')?.classList.add('hidden');
+    byId('quizListCard').classList.remove('hidden');
+    byId('moduleLabel').textContent = label(code);
+    byId('quizListCard').querySelector('h2').textContent = 'Loading module…';
+    byId('libraryTrail')?.replaceChildren();
+    byId('quizListMsg').replaceChildren();
+    const list = byId('quizList');
+    list.replaceChildren();
+    list.setAttribute('aria-busy', 'true');
+
+    const key = encodeURIComponent(code);
+    const requests = [
+      [state.quizzes, `/student/quizzes/by-module/${key}`],
+      [state.lessons, `/student/lessons?module_code=${key}`],
+      [state.tutors, `/student/module-tutors/${key}`]
+    ];
+    const results = await Promise.allSettled(requests.map(([, path]) => requestList(path, controller.signal)));
+    if (activeRequest !== controller) return;
+    activeRequest = null;
+    list.removeAttribute('aria-busy');
+    results.forEach((result, index) => {
+      const cache = requests[index][0];
+      if (result.status === 'fulfilled') cache.set(code, result.value);
+      else cache.delete(code);
+    });
+    const tutors = state.tutors.get(code);
+    if (tutorId && tutors && !tutors.some(tutor => tutor.id === tutorId)) state.tutorId = null;
+    show(code, section, sub, false);
+  };
   const show = (code, section = null, sub = null, push = true) => {
     if (state.code && state.code !== code) state.tutorId = null;
     state.code = code; state.section = section; state.sub = sub;
@@ -46,6 +116,22 @@
       steps.forEach((step,index) => {if (index) trail.append(document.createTextNode(' › ')); if (step.open && index < steps.length-1) {const button = document.createElement('button'); button.type='button'; button.textContent=step.name; button.onclick=step.open; trail.append(button);} else {const current=document.createElement('strong'); current.textContent=step.name; trail.append(current);}});
     }
     byId('moduleLessonLink')?.remove();
+    const assessmentsReady = state.quizzes.has(code);
+    const lessonsReady = state.lessons.has(code);
+    const tutorsReady = state.tutors.has(code);
+    const missing = [];
+    if (!assessmentsReady) missing.push('assessments');
+    if (!lessonsReady) missing.push('lessons');
+    if (!tutorsReady) missing.push('tutors');
+    if (missing.length) {
+      retryMessage(byId('quizListMsg'), `Could not load ${missing.join(', ')}.`,
+        () => openModule(code, {section, sub, tutorId:state.tutorId, push:false}));
+      // Never show an empty list or remove the selected tutor filter on a failed request.
+      if ((!tutorsReady && state.tutorId) || (section && !(section === 'lessons' ? lessonsReady : assessmentsReady))) {
+        list.replaceChildren();
+        return;
+      }
+    }
     const quizzes = queryQuizzes(code), lessons = queryLessons(code);
     if (!section && !state.tutorId && tutors.length && code !== 'AROUNUS') {
       list.innerHTML = tutors.map(item => folder(item.full_name, `${item.lesson_count} lesson(s) · ${item.quiz_count} assessment(s)${item.institution ? ' · ' + item.institution : ''}`, `tutor-${item.id}`, '◉')).join('');
@@ -59,7 +145,10 @@
         ['exams', 'Examinations', `${quizzes.filter(q => quizSection(q) === 'exams').length} available`, '▣'],
         ['lessons', 'Lessons', `${lessons.length} available · by topic`, '▶']
       ];
-      list.innerHTML = sections.map(([key, title, detail, icon]) => folder(title, detail, key, icon)).join('');
+      list.innerHTML = sections.map(([key, title, detail, icon]) => {
+        const ready = key === 'lessons' ? lessonsReady : assessmentsReady;
+        return folder(title, ready ? detail : 'Could not load', key, icon);
+      }).join('');
       list.querySelectorAll('[data-action]').forEach(button => button.onclick = () => show(code, button.dataset.action));
       return;
     }
@@ -88,46 +177,53 @@
   const renderHome = () => {
     const list = byId('moduleList');
     const term = norm(byId('learningSearch')?.value);
-    const modules = state.modules.filter(module => {
-      if (!term) return true;
-      const code = module.module_code;
-      const searchable = [module.module_name, label(code), code,
-        ...(state.lessons.get(code) || []).flatMap(row => [row.topic, row.title]),
-        ...(state.quizzes.get(code) || []).flatMap(row => [row.topic, row.title])];
-      return searchable.some(value => norm(value).includes(term));
-    });
+    const modules = state.modules.filter(module => !term ||
+      [module.module_name, label(module.module_code), module.module_code, ...(module.search_terms || [])]
+        .some(value => norm(value).includes(term)));
     list.classList.add('library-folder-grid');
-    list.innerHTML = modules.map(module => folder(module.module_name || label(module.module_code), `${module.quiz_count || 0} assessment(s) · ${queryLessons(module.module_code).length} lesson(s)`, module.module_code)).join('') + (!term ? pdfCard() : '');
-    list.querySelectorAll('[data-action]').forEach(button => button.onclick = () => show(button.dataset.action));
+    list.innerHTML = modules.map(module => {
+      const lessons = module.lesson_count == null ? '' : ` · ${module.lesson_count} lesson(s)`;
+      return folder(module.module_name || label(module.module_code),
+        `${module.quiz_count} assessment(s)${lessons}`, module.module_code);
+    }).join('') + (!term ? pdfCard() : '');
+    list.querySelectorAll('[data-action]').forEach(button => button.onclick = () => loadModule(button.dataset.action));
     byId('moduleMsg').textContent = !state.modules.length ? 'Choose your subjects in your profile to see them here.' : !modules.length ? 'No modules match your search.' : '';
   };
-  const search = () => renderHome();
+  const search = () => { if (state.modules.length) renderHome(); };
   loadModules = async function () {
-    byId('moduleList').innerHTML = '<p class="muted">Loading your modules…</p>';
+    cancelRequest();
+    const controller = new AbortController();
+    activeRequest = controller;
+    state.modules = [];
+    byId('moduleMsg').replaceChildren();
+    byId('moduleList').innerHTML = '<p class="muted" role="status">Loading your modules…</p>';
     try {
-      state.modules = await api('/student/quiz-modules', {}, true);
-      const data = await Promise.all(state.modules.map(async module => {
-        const code = module.module_code;
-        const [quizzes, lessons, tutors] = await Promise.all([
-          api(`/student/quizzes/by-module/${encodeURIComponent(code)}`, {}, true).catch(() => []),
-          api(`/student/lessons?module_code=${encodeURIComponent(code)}`, {}, true).catch(() => []),
-          api(`/student/module-tutors/${encodeURIComponent(code)}`, {}, true).catch(() => [])
-        ]);
-        return {code, quizzes, lessons, tutors};
-      }));
-      data.forEach(({code, quizzes, lessons, tutors}) => {state.quizzes.set(code, quizzes); state.lessons.set(code, lessons); state.tutors.set(code, tutors)});
-      renderHome(); restorePath(); search();
-    } catch (error) {byId('moduleList').innerHTML = `<p class="muted">Could not load modules: ${escape(error.message)}</p>`;}
+      const modules = await requestList('/student/quiz-modules', controller.signal);
+      if (activeRequest !== controller) return;
+      activeRequest = null;
+      state.modules = modules;
+    } catch (error) {
+      if (activeRequest !== controller) return;
+      activeRequest = null;
+      byId('moduleList').replaceChildren();
+      retryMessage(byId('moduleMsg'), 'Could not load your modules.', loadModules);
+      return;
+    }
+    renderHome();
+    return restorePath();
   };
   const restorePath = () => {
     const params = new URLSearchParams(location.search), code = params.get('module');
     if (!code || !state.modules.some(item => item.module_code === code)) {home(false);return;}
-    const tutors = state.tutors.get(code) || [], tutorId = Number(params.get('tutor'));
-    state.tutorId = tutors.some(item => item.id === tutorId) ? tutorId : null;
+    const tutorId = Number(params.get('tutor')) || null;
     const section = ['quizzes','tests','exams','lessons'].includes(params.get('section')) ? params.get('section') : null;
-    show(code, section, section ? params.get('folder') : null, false);
+    const sub = section ? params.get('folder') : null;
+    if (code === state.code && !activeRequest && tutorId === state.tutorId) {
+      return show(code, section, sub, false);
+    }
+    return openModule(code, {section, sub, tutorId, push:false});
   };
-  loadModule = async code => {state.tutorId = null; show(code);};
+  loadModule = code => openModule(code);
   document.addEventListener('DOMContentLoaded', () => {
     if (location.hash === '#studentBottomMessages') {location.replace('/students/messages');return;}
     const app = byId('appWrap'); if (!app) return;
@@ -142,27 +238,26 @@
     [...app.children].find(child => child.classList?.contains('lede'))?.remove();
     app.querySelector('.profile-strip')?.closest('.card')?.classList.add('hidden');
     app.querySelector('header.top').after(byId('moduleCard'));
-    const nav = app.querySelector('header.top nav'), lock = byId('lockBtn');
+    const nav = app.querySelector('header.top nav');
     nav.replaceChildren();
     const market = document.createElement('a'); market.href = '/'; market.className = 'student-icon-link'; market.textContent = '⌂'; market.setAttribute('aria-label', 'Market'); market.title = 'Market'; nav.append(market);
     const messages = document.createElement('a'); messages.href = '/students/messages'; messages.className = 'student-icon-link'; messages.innerHTML = '✉ <span id="studentUnreadBadge" class="student-unread hidden">0</span>'; messages.setAttribute('aria-label', 'Messages'); nav.append(messages);
     const editProfile = () => {byId('studentProfileCard').classList.remove('hidden'); byId('studentProfileCard').scrollIntoView({behavior:'smooth'});};
     window.ArounusProfileMenu?.mount({role:'student',nav,onEdit:editProfile,onSignOut:()=>window.ArounusProfileMenu.signOut('student')});
-    lock.remove();
     if (new URLSearchParams(location.search).get('profile') === '1') editProfile();
     const moduleCard = byId('moduleCard'); moduleCard.querySelector('h2').textContent = 'My modules';
     const trail = document.createElement('nav'); trail.id='libraryTrail'; trail.className='library-crumbs'; trail.setAttribute('aria-label','Learning path'); byId('quizList').before(trail);
     const addLevel = document.createElement('button'); addLevel.type='button'; addLevel.className='btn secondary'; addLevel.textContent='Add a subject or next level';
     addLevel.onclick = async () => {const result = await window.addStudentModule?.(sessionStorage.getItem('studentToken')); if(result) loadModules();};
-    moduleCard.querySelector('.module-heading').after(addLevel);
+    moduleCard.querySelector('.module-heading')?.after(addLevel);
     const androidCard = byId('androidAppCard');
     if (androidCard) app.append(androidCard);
-    byId('learningSearch').addEventListener('input', search);
+    byId('learningSearch')?.addEventListener('input', search);
     window.addEventListener('popstate', restorePath);
     byId('backBtn').onclick = home;
     const refreshBadge = async () => {try {const result = await api('/student/messages/unread', {}, true); const badge = byId('studentUnreadBadge'); badge.textContent = result.count || 0; badge.classList.toggle('hidden', !result.count);} catch (_) {}};
     refreshBadge(); setInterval(refreshBadge, 60000);
-    if (!byId('appWrap').classList.contains('hidden') && !state.modules.length) loadModules();
+    if (!app.classList.contains('hidden') && !state.modules.length && !activeRequest) loadModules();
     const result = byId('resultCard');
     new MutationObserver(async () => {
       if (result.classList.contains('hidden') || !currentQuiz) return;

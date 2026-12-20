@@ -2811,13 +2811,25 @@ def add_student_modules(payload: ModuleSelection, student: Student = Depends(req
 
 @app.get("/student/quiz-modules")
 def list_student_quiz_modules(student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
-    assigned = _student_module_codes(student)
+    """Return module counts and search terms without loading per-student submissions."""
+    assigned = _student_module_codes(student) - {AROUNUS_MODULE_CODE}
     if not assigned:
         return []
-    rows = (db.query(Quiz.module_code, func.count(Quiz.id).label("quiz_count"))
-            .filter(Quiz.module_code.in_(assigned)).group_by(Quiz.module_code).order_by(Quiz.module_code.asc()).all())
-    counts = dict(rows)
-    return [{"module_code": code, "module_name": _module_name(code), "quiz_count": counts.get(code, 0)} for code in sorted(assigned) if code != AROUNUS_MODULE_CODE]
+    modules = {
+        code: {"module_code": code, "module_name": _module_name(code),
+               "quiz_count": 0, "lesson_count": 0, "search_terms": set()}
+        for code in sorted(assigned)
+    }
+    # Two projections for the whole account, independent of the number of modules.
+    for model, count_key in ((Quiz, "quiz_count"), (Lesson, "lesson_count")):
+        rows = (db.query(model.module_code, model.topic, model.title)
+                .filter(model.module_code.in_(assigned)))
+        for code, topic, title in rows:
+            module = modules[code]
+            module[count_key] += 1
+            module["search_terms"].update(value for value in (topic, title) if value)
+    return [{**module, "search_terms": sorted(module["search_terms"])}
+            for module in modules.values()]
 
 
 @app.get("/student/module-tutors/{module_code}")

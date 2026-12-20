@@ -27,7 +27,7 @@ test('student library starts with modules, keeps PDF last, and links lessons by 
   const modules = [...window.document.querySelectorAll('#moduleList .library-folder')];
   assert.deepEqual(modules.map(button => button.querySelector('strong').textContent), ['Physics','PDF tools']);
   assert.equal(modules[1].getAttribute('href'),'/tools/pdf');
-  modules[0].click();
+  await modules[0].onclick();
   assert.equal(new URL(window.location.href).searchParams.get('module'),'PHY');
   assert.match(window.document.getElementById('quizList').textContent, /Quizzes.*Tests.*Examinations.*Lessons/);
   [...window.document.querySelectorAll('#quizList button')].find(button => button.textContent.includes('Lessons')).click();
@@ -64,7 +64,7 @@ test('student chooses a tutor before seeing that tutor’s subject content', asy
   w.eval(fs.readFileSync(path.join(__dirname,'../static/student-library.js'),'utf8'));
   w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
   await w.loadModules();
-  w.document.querySelector('#moduleList button').click();
+  await w.document.querySelector('#moduleList button').onclick();
   assert.match(w.document.querySelector('#quizList').textContent,/Tutor A.*Tutor B/);
   w.document.querySelector('#quizList [data-action="tutor-1"]').click();
   assert.equal(new URL(w.location.href).searchParams.get('tutor'),'1');
@@ -91,4 +91,119 @@ test('modules load when the account request finishes before search is mounted', 
   assert.match(w.document.querySelector('#moduleList').textContent,/Physics/);
   assert.doesNotMatch(w.document.querySelector('#moduleList').textContent,/Could not load modules/);
   w.close();
+});
+
+function learnerLibrary(t, api, url = 'https://arounus.com/students') {
+  const page = fs.readFileSync(path.join(__dirname, '../static/student.html'), 'utf8');
+  const dom = new JSDOM(page, {url, runScripts: 'outside-only'});
+  const w = dom.window;
+  t.after(() => w.close());
+  w.escapeHtml = String;
+  w.api = api;
+  w.eval(fs.readFileSync(path.join(__dirname, '../static/module-names.js'), 'utf8'));
+  // The shared navigation has already replaced the old Lock link.
+  w.document.querySelector('#appWrap header.top nav').replaceChildren();
+  w.eval(fs.readFileSync(path.join(__dirname, '../static/student-library.js'), 'utf8'));
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  assert.ok(w.document.getElementById('libraryTrail'));
+  return w;
+}
+
+const bio = 'ARU-ML-BTN-Y3';
+const catalogue = Array.from({length: 28}, (_, i) => ({
+  module_code: i ? 'M' + i : bio, module_name: i ? 'Module ' + i : 'Applications of Biotechnology',
+  quiz_count: i ? 0 : 4, lesson_count: 0, search_terms: i ? [] : ['Enzyme technology']
+}));
+const rows = ['quiz','quiz','quiz','test'].map((assessment_type, i) =>
+  ({id: i + 1, title:'Activity ' + i, is_fun: i < 2, assessment_type}));
+
+test('28 modules use one catalogue request and only the open module loads details', async t => {
+  const paths = [];
+  const w = learnerLibrary(t, async path => {
+    if (path === '/student/messages/unread') return {count:0};
+    paths.push(path);
+    if (path === '/student/quiz-modules') return catalogue;
+    return path.includes('/quizzes/') ? rows : [];
+  });
+  const find = selector => w.document.querySelector(selector);
+  await w.loadModules();
+  const search = find('#learningSearch');
+  search.value = 'enzyme';
+  search.dispatchEvent(new w.Event('input'));
+  assert.equal(w.document.querySelectorAll('#moduleList button').length, 1);
+  assert.deepEqual(paths, ['/student/quiz-modules']);
+  await find('#moduleList button').onclick();
+  assert.deepEqual(paths.slice(1), [
+    '/student/quizzes/by-module/' + bio, '/student/lessons?module_code=' + bio, '/student/module-tutors/' + bio
+  ]);
+  assert.match(find('#quizList').textContent, /Quizzes3 available.*Tests1 available/);
+  find('#quizList [data-action="quizzes"]').click();
+  assert.match(find('#quizList').textContent, /2 available.*1 available/);
+  assert.equal(paths.length, 4);
+});
+
+test('deep link can retry failed assessments without a false zero or losing the test filter', async t => {
+  let fail = true;
+  const w = learnerLibrary(t, async path => {
+    if (path === '/student/quiz-modules') return catalogue;
+    if (path.includes('/quizzes/')) {
+      if (fail) throw Error('HTTP 500');
+      return rows;
+    }
+    return [];
+  }, 'https://arounus.com/students?module=' + bio + '&section=tests');
+  await w.loadModules();
+  const list = w.document.getElementById('quizList');
+  const message = w.document.getElementById('quizListMsg');
+  assert.match(message.textContent, /Could not load assessments/);
+  assert.doesNotMatch(list.textContent, /0 available|Nothing published/);
+  fail = false;
+  await message.querySelector('button').onclick();
+  assert.equal(message.textContent, '');
+  assert.equal(list.querySelectorAll('[data-quiz]').length, 1);
+  assert.match(list.textContent, /Activity 3/);
+});
+
+test('leaving a loading module cancels requests and ignores stale responses', async t => {
+  let finish;
+  let signal;
+  const w = learnerLibrary(t, async (path, options) => {
+    if (path === '/student/quiz-modules') return catalogue;
+    if (path.includes('/quizzes/') && path.endsWith(bio)) {
+      signal = options.signal;
+      return new Promise(resolve => {finish = resolve;});
+    }
+    return [];
+  });
+  await w.loadModules();
+  const first = w.loadModule(bio);
+  w.document.getElementById('backBtn').click();
+  assert.ok(signal.aborted);
+  await w.loadModule('M1');
+  finish(rows);
+  await first;
+  assert.equal(w.document.getElementById('moduleLabel').textContent, 'M1');
+  assert.match(w.document.getElementById('quizList').textContent, /Quizzes0 available/);
+});
+
+test('failed catalogue retries and a lesson outage does not hide quizzes', async t => {
+  let attempts = 0;
+  const w = learnerLibrary(t, async path => {
+    if (path === '/student/quiz-modules') {
+      if (!attempts++) throw Error('Request failed');
+      return catalogue;
+    }
+    if (path.includes('/lessons?')) throw Error('HTTP 500');
+    return path.includes('/quizzes/') ? rows : [];
+  });
+  await w.loadModules();
+  const find = selector => w.document.querySelector(selector);
+  assert.match(find('#moduleMsg').textContent, /Could not load/);
+  await find('#moduleMsg button').onclick();
+  await find('#moduleList button').onclick();
+  assert.match(find('#quizList').textContent, /Quizzes3 available.*Tests1 available/);
+  assert.match(find('#quizListMsg').textContent, /Could not load lessons/);
+  assert.doesNotMatch(find('[data-action="lessons"]').textContent, /0 available/);
+  find('[data-action="tests"]').click();
+  assert.match(find('#quizList').textContent, /Activity 3/);
 });
