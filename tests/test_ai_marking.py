@@ -64,6 +64,28 @@ class AIMarkingTest(unittest.TestCase):
         self.assertIn("billing quota", error.detail)
         self.assertNotIn("private data", error.detail)
 
+    def test_retries_transient_server_errors_then_succeeds(self):
+        failure = urllib.error.HTTPError("https://example.test", 503, "unavailable", {}, io.BytesIO())
+        with patch("urllib.request.urlopen", side_effect=[failure, io.BytesIO(b"ok")]) as network, \
+                patch.object(main.time, "sleep") as sleep:
+            self.assertEqual(main._open_marking_request("request", "gemini").read(), b"ok")
+        self.assertEqual(network.call_count, 2)
+        sleep.assert_called_once()
+
+    def test_does_not_retry_rate_limit_or_long_retry_after(self):
+        for status, headers in [(429, {}), (503, {"Retry-After": "60"}), (503, {"x-should-retry": "false"})]:
+            failure = urllib.error.HTTPError("https://example.test", status, "failed", headers, io.BytesIO())
+            with patch("urllib.request.urlopen", side_effect=failure) as network, patch.object(main.time, "sleep") as sleep:
+                with self.assertRaises(urllib.error.HTTPError):
+                    main._open_marking_request("request", "gemini")
+            self.assertEqual(network.call_count, 1)
+            sleep.assert_not_called()
+
+    def test_quota_type_is_recognized_with_numeric_code(self):
+        failure = urllib.error.HTTPError("https://example.test", 429, "limited", {}, io.BytesIO(
+            b'{"error":{"code":429,"type":"insufficient_quota"}}'))
+        self.assertIn("billing quota", main._marking_http_error("openai", failure).detail)
+
 
 if __name__ == "__main__":
     unittest.main()

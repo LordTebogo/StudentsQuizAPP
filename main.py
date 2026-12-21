@@ -3395,11 +3395,13 @@ def _marking_http_error(provider: str, exc: urllib.error.HTTPError) -> HTTPExcep
     try:
         body = json.loads(exc.read(16384))
         error = body.get("error") or {}
-        code = str(error.get("code") or error.get("status") or "").lower()
+        codes = {str(error.get(key) or "").lower() for key in ("code", "type", "status")}
     except (ValueError, TypeError, AttributeError, OSError):
-        code = ""
-    quota_codes = {"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"}
-    category = "quota" if code in quota_codes else "rate_limit" if exc.code == 429 else "http_error"
+        codes = set()
+    quota_codes = {"insufficient_quota", "billing_hard_limit_reached", "billing_not_active",
+                   "credit_balance_exhausted", "organization_spend_limit_exceeded",
+                   "project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "organization_usage_limit_exceeded"}
+    category = "quota" if codes & quota_codes else "rate_limit" if exc.code == 429 else "http_error"
     marking_logger.warning("AI marking provider=%s status=%s category=%s", provider, exc.code, category)
     label = "Gemini" if provider == "gemini" else "OpenAI"
     if category == "quota":
@@ -3409,6 +3411,32 @@ def _marking_http_error(provider: str, exc: urllib.error.HTTPError) -> HTTPExcep
     if exc.code in (401, 403, 404):
         return HTTPException(status_code=503, detail=f"{label} marking configuration needs attention. Contact Arounus support.")
     return HTTPException(status_code=502, detail=f"{label} marking service is unavailable. Please try again shortly.")
+
+
+def _open_marking_request(request, provider: str):
+    """Retry transient server failures briefly; never retry quota errors here."""
+    for attempt in range(3):
+        try:
+            return urllib.request.urlopen(request, timeout=90)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (500, 502, 503, 504) or attempt == 2:
+                raise
+            headers = exc.headers or {}
+            if headers.get("x-should-retry", "").lower() == "false":
+                raise
+            retry_after = headers.get("Retry-After")
+            if retry_after is not None:
+                try:
+                    delay = float(retry_after)
+                except ValueError:
+                    raise exc
+                if not math.isfinite(delay) or delay < 0 or delay > 3:
+                    raise
+            else:
+                delay = (2 ** attempt) + secrets.randbelow(250) / 1000
+            marking_logger.warning("AI marking provider=%s status=%s retry=%s", provider, exc.code, attempt + 1)
+            exc.close()
+            time.sleep(delay)
 
 
 def _call_ai_marking(prompt: str, lecturer_id: int, provider: str) -> str:
@@ -3434,7 +3462,7 @@ def _call_ai_marking(prompt: str, lecturer_id: int, provider: str) -> str:
                 "safety_identifier": hashlib.sha256(f"lecturer:{lecturer_id}".encode()).hexdigest()[:32]}).encode("utf-8"),
             headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
+        with _open_marking_request(request, provider) as response:
             result = json.loads(response.read())
     except urllib.error.HTTPError as exc:
         raise _marking_http_error(provider, exc) from exc
