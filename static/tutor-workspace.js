@@ -63,7 +63,7 @@
   function renderNavigation(){
     moduleList.replaceChildren();
     const matches=modules().filter(c=>norm(c+' '+label(c)).includes(norm(state.moduleSearch)));
-    matches.forEach(c=>{const b=button(icon('book')+'<span><strong>'+esc(c)+'</strong><small>'+esc(label(c))+'</small></span>',()=>go(c),'tw-module-link');b.classList.toggle('is-active',state.module===c);if(state.module===c)b.setAttribute('aria-current','page');moduleList.append(b);});
+    matches.forEach(c=>{const full=label(c),suffix=' ('+c+')',name=full===c?'':full.endsWith(suffix)?full.slice(0,-suffix.length):full;const b=button(icon('book')+'<span><strong>'+esc(c)+'</strong>'+(name?'<small>'+esc(name)+'</small>':'')+'</span>',()=>go(c),'tw-module-link');b.classList.toggle('is-active',state.module===c);if(state.module===c)b.setAttribute('aria-current','page');moduleList.append(b);});
     if(!matches.length)moduleList.append(el('p','tw-muted','No matching modules.'));
     moduleNav.hidden=!state.module;
     moduleNav.querySelectorAll('[data-view]').forEach(b=>{b.classList.toggle('is-active',b.dataset.view===state.view);if(b.dataset.view===state.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});

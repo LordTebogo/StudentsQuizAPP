@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v109";
+const OFFLINE_VERSION = "v110";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -7,7 +7,7 @@ const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
 // the app is installed. Keep this list limited to files that ship with the app.
 const APP_SHELL = [
   "/static/module-live.js", "/static/module-live.css", "/static/live-classroom-entry.js?v=2", "/static/live-invite.js?v=2",
-  "/static/student-library.js?v=15", "/static/tutor-workspace.js?v=2",
+  "/static/student-library.js?v=15", "/static/tutor-workspace.js?v=3",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",
   "/static/chat-ui.js?v=2", "/static/chat-ui.css?v=2", "/static/home-messaging.js?v=2",
@@ -25,7 +25,7 @@ const APP_SHELL = [
   "/static/site-footer.css?v=1", "/static/compact-entry.css?v=2",
   "/about", "/static/about.css?v=3", "/static/about.js?v=3", "/static/images/founder-tebogo-manyubele.png",
   "/static/tutor-dashboard.css?v=1", "/static/tutor-dashboard.js?v=1",
-  "/static/tutor-workspace.css?v=1", "/static/tutor-workspace.js?v=1",
+  "/static/tutor-workspace.css?v=2", "/static/tutor-workspace.js?v=3",
   "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
   "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
   "/static/student-dashboard.css?v=1", "/static/student-dashboard.js?v=1", "/static/student-library.js?v=13",

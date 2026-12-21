@@ -21,7 +21,7 @@ body.tutor-page::before { opacity: 0; pointer-events: none; }
 .tw-shell [hidden], .tw-legacy[hidden] { display: none !important; }
 .tutor-page #pageMain { display: block; width: 100%; max-width: none; margin: 0; padding: 0; }
 .tw-shell {
-  display: grid; grid-template-columns: 264px minmax(0,1fr); align-items: start;
+  display: grid; grid-template-columns: 304px minmax(0,1fr); align-items: start;
   min-height: 100vh; color: var(--tw-ink); font-family: var(--font-body, "Segoe UI", sans-serif);
 }
 .tw-icon { display: inline-block; width: 21px; height: 21px; flex: 0 0 21px; vertical-align: middle; }
@@ -49,7 +49,20 @@ body.tutor-page::before { opacity: 0; pointer-events: none; }
 }
 .tw-module-link span { min-width: 0; }
 .tw-module-link small { overflow-wrap: anywhere; font-weight: 500; }
-.tw-module-list { display: grid; gap: 3px; max-height: 29vh; overflow: auto; scrollbar-width: thin; }
+.tw-module-list {
+  display: grid; grid-auto-rows: max-content; gap: 8px; flex: 0 0 auto;
+  max-height: min(45vh, 480px); overflow-y: auto; overflow-x: hidden;
+  padding: 3px 5px 3px 1px; scrollbar-width: thin; scrollbar-color: #c7c4df transparent;
+}
+.tw-shell .tw-module-link {
+  display: grid; grid-template-columns: 21px minmax(0, 1fr); align-items: start;
+  gap: 11px; min-height: 66px; padding: 12px 10px; box-sizing: border-box;
+  border-color: var(--tw-line); background: #fff;
+}
+.tw-module-link > .tw-icon { margin-top: 2px; color: var(--tw-accent); }
+.tw-module-link strong { line-height: 1.3; }
+.tw-module-link small { margin-top: 3px; line-height: 1.4; }
+.tw-shell .tw-module-link:focus-visible { outline: 2px solid var(--tw-accent); outline-offset: -2px; }
 .tw-module-nav, .tw-global-nav { display: grid; gap: 3px; }
 .tw-mobile-toggle { display: none; }
 .tw-more-tools { color: var(--tw-muted); padding: 7px 10px; font-size: .85rem; }
@@ -176,7 +189,7 @@ body.tutor-page::before { opacity: 0; pointer-events: none; }
   .tw-sidebar:not(.tw-expanded) > .tw-module-list,
   .tw-sidebar:not(.tw-expanded) > .tw-global-nav,
   .tw-sidebar:not(.tw-expanded) > [data-home] { display: none; }
-  .tw-module-list { max-height: 150px; }
+  .tw-module-list { max-height: min(45vh, 360px); }
   .tw-module-nav, .tw-global-nav { display: flex; overflow-x: auto; }
   .tw-module-nav .tw-side-heading { display: none; }
   .tw-module-nav .tw-nav-button, .tw-global-nav .tw-nav-button { width: auto; white-space: nowrap; }
