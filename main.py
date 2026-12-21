@@ -199,6 +199,19 @@ FAVICON_PATH = os.path.join("static", "icons", "favicon-96x96.png")
 Base.metadata.create_all(bind=engine)
 
 
+def ensure_answer_suggestion_schema():
+    """Add saved marking feedback to existing quiz answers."""
+    if "suggestion" not in {column["name"] for column in inspect(engine).get_columns("answers")}:
+        with engine.begin() as conn:
+            if engine.dialect.name == "postgresql":
+                conn.execute(text("ALTER TABLE answers ADD COLUMN IF NOT EXISTS suggestion TEXT"))
+            else:
+                conn.execute(text("ALTER TABLE answers ADD COLUMN suggestion TEXT"))
+
+
+ensure_answer_suggestion_schema()
+
+
 def seed_vacancies():
     with SessionLocal() as db:
         if db.query(Vacancy.id).first():
@@ -830,6 +843,7 @@ class QuizDraftSave(BaseModel):
 class LongAnswerMark(BaseModel):
     question_id: int
     awarded_marks: float
+    suggestion: Optional[str] = Field(default=None, max_length=2000)
 
 
 class MarkSubmissionRequest(BaseModel):
@@ -1921,6 +1935,8 @@ def build_submission_pdf(db: Session, submission_id: int, styles, include_expect
             ))
         else:
             flow.append(Paragraph(f"<b>Marks awarded:</b> {a.awarded_marks} / {q.marks}", styles["Marks"]))
+        if submission.fully_marked and a.marked and a.suggestion:
+            _append_pdf_answer(flow, "Suggestion", a.suggestion, styles["Expected"])
         flow.append(Spacer(1, 0.35 * cm))
 
     return flow
@@ -3303,6 +3319,7 @@ def get_submission_detail(submission_id: int, lecturer: Lecturer = Depends(requi
         answer_dicts.append({
             "answer_id": a.id, "question_id": a.question_id, "answer_text": a.answer_text,
             "awarded_marks": a.awarded_marks, "marked": a.marked,
+            "suggestion": a.suggestion,
             "type": q.type, "question": q.question, "max_marks": q.marks,
             "correct_answer": q.correct_answer, "image_url": q.image_url,
         })
@@ -3344,9 +3361,11 @@ def mark_answers(submission_id: int, payload: MarkSubmissionRequest, lecturer: L
         if not answer:
             continue  # ignore unknown / mcq question ids silently (low-standard app)
 
-        awarded = min(m.awarded_marks, answer.question.marks)
+        awarded = max(0, min(m.awarded_marks, answer.question.marks))
         answer.awarded_marks = awarded
         answer.marked = True
+        if m.suggestion is not None:
+            answer.suggestion = m.suggestion.strip() or None
 
     all_answers = db.query(Answer).filter(Answer.submission_id == submission_id).all()
     still_pending = any(not a.marked for a in all_answers)

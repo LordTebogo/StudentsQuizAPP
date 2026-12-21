@@ -630,6 +630,7 @@ class Answer(Base):
     question_id = Column(Integer, ForeignKey("questions.id"), nullable=False)
     answer_text = Column(Text)
     awarded_marks = Column(Float)
+    suggestion = Column(Text, nullable=True)
     marked = Column(Boolean, nullable=False, default=False)
 
     submission = relationship("Submission", back_populates="answers")

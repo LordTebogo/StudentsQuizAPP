@@ -701,6 +701,8 @@ async function openGrading(submissionId) {
             <label for="mark_${a.question_id}">Award marks (out of ${a.max_marks})</label>
             <input type="number" id="mark_${a.question_id}" min="0" max="${a.max_marks}" step="0.5"
                    value="${a.awarded_marks ?? ''}" data-question-id="${a.question_id}" data-max="${a.max_marks}">
+            <label for="suggestion_${a.question_id}">Suggestion (visible on the marked PDF)</label>
+            <textarea id="suggestion_${a.question_id}" maxlength="2000" rows="3">${escapeHtml(a.suggestion || '')}</textarea>
           </div>`;
       }
 
@@ -716,6 +718,8 @@ async function openGrading(submissionId) {
             <label for="mark_${a.question_id}">Override marks (out of ${a.max_marks})</label>
             <input type="number" id="mark_${a.question_id}" min="0" max="${a.max_marks}" step="0.5"
                    value="${a.awarded_marks ?? ''}" data-question-id="${a.question_id}" data-max="${a.max_marks}">
+            <label for="suggestion_${a.question_id}">Suggestion (visible on the marked PDF)</label>
+            <textarea id="suggestion_${a.question_id}" maxlength="2000" rows="3">${escapeHtml(a.suggestion || '')}</textarea>
           </div>`;
       }
 
@@ -748,13 +752,8 @@ $('suggestMarksBtn').addEventListener('click', async () => {
       const input = $(`mark_${suggestion.question_id}`);
       if (!input) continue;
       input.value = suggestion.awarded_marks;
-      let reason = input.parentElement.querySelector('.ai-mark-reason');
-      if (!reason) {
-        reason = document.createElement('p');
-        reason.className = 'ai-mark-reason muted';
-        input.insertAdjacentElement('afterend', reason);
-      }
-      reason.textContent = `AI suggestion: ${suggestion.reason || 'Review this mark.'}`;
+      const reason = $(`suggestion_${suggestion.question_id}`);
+      if (reason) reason.value = suggestion.reason || '';
     }
     $('gradingMsg').textContent = result.warning || 'Review or edit each suggested mark, then select Save marks.';
   } catch (error) {
@@ -772,7 +771,8 @@ $('saveMarksBtn').addEventListener('click', async () => {
     if (isNaN(val)) continue;
     if (val > max) val = max;
     if (val < 0) val = 0;
-    marks.push({ question_id: parseInt(input.dataset.questionId, 10), awarded_marks: val });
+    const questionId = parseInt(input.dataset.questionId, 10);
+    marks.push({ question_id: questionId, awarded_marks: val, suggestion: $(`suggestion_${questionId}`)?.value || '' });
   }
 
   const msgBox = $('gradingMsg');
