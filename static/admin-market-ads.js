@@ -35,6 +35,7 @@
       roomList.innerHTML = rooms.length ? rooms.map(room => `<article class="moderation-item advert-review-card" data-admin-room="${room.id}">
         ${room.image_url ? `<img class="advert-review-image" src="${esc(room.image_url)}" alt="Room preview for ${esc(room.title)}">` : '<div class="advert-review-image advert-placeholder">No media</div>'}
         <div class="advert-review-copy"><div class="advert-review-head"><div><span class="kicker">Room · ${esc(room.campus)}</span><h3>${esc(room.title)}</h3></div><span class="status-chip advert-status ${room.is_approved ? 'approved' : 'pending'}">${room.is_approved ? 'Approved' : 'Awaiting approval'}</span></div>
+        <form class="room-title-form" data-room-title><label>Room name <input name="title" type="text" maxlength="180" required value="${esc(room.title)}"></label><button class="btn secondary" type="submit">Save room name</button><p class="muted" role="status" aria-live="polite" data-title-status></p></form>
         <p>${esc(room.description)}</p><dl class="review-meta"><div><dt>Area</dt><dd>${esc(room.area)}</dd></div><div><dt>Submitted by</dt><dd>${esc(room.owner_name)}</dd></div><div><dt>Listing contact</dt><dd>${esc(room.contact || 'Missing')}</dd></div><div><dt>Registration contact</dt><dd>${esc(room.registration_contact || 'Missing')}</dd></div></dl>
         <div class="actions review-actions"><button class="btn secondary visibility-toggle" type="button" data-field="show_coordinates" data-value="${room.show_coordinates}">Coordinates: ${room.show_coordinates ? 'Visible' : 'Hidden'}</button><button class="btn secondary visibility-toggle" type="button" data-field="show_contact" data-value="${room.show_contact}">Contact: ${room.show_contact ? 'Visible' : 'Hidden'}</button></div>
         <form class="room-coordinate-form" data-room-coordinates><p class="muted">Current coordinates: ${room.latitude == null || room.longitude == null ? 'Not set' : `${esc(room.latitude)}, ${esc(room.longitude)}`}</p><label>Latitude <input name="latitude" type="number" min="-90" max="90" step="any" required value="${esc(room.latitude ?? '')}"></label><label>Longitude <input name="longitude" type="number" min="-180" max="180" step="any" required value="${esc(room.longitude ?? '')}"></label><button class="btn secondary" type="submit">Save coordinates</button></form>
@@ -75,6 +76,28 @@
     reports.querySelector('select').addEventListener('change', loadReports);
     card.querySelector('#refreshMarketAds').addEventListener('click', () => { load(); loadReports(); });
     card.addEventListener('submit', async event => {
+      const titleForm = event.target.closest('[data-room-title]');
+      if (titleForm) {
+        event.preventDefault();
+        const input = titleForm.elements.title;
+        const title = input.value.trim();
+        const status = titleForm.querySelector('[data-title-status]');
+        const button = titleForm.querySelector('button[type="submit"]');
+        if (!title) { status.textContent = 'Enter a room name.'; input.focus(); return; }
+        const room = titleForm.closest('[data-admin-room]');
+        button.disabled = true;
+        status.textContent = 'Saving room name…';
+        try {
+          const result = await api(`/admin/market-rooms/${room.dataset.adminRoom}/title`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title})});
+          input.value = result.title;
+          room.querySelector('.advert-review-head h3').textContent = result.title;
+          const image = room.querySelector('img.advert-review-image');
+          if (image) image.alt = `Room preview for ${result.title}`;
+          status.textContent = 'Room name saved.';
+        } catch (error) { status.textContent = `Room name could not be saved: ${error.message}`; }
+        finally { button.disabled = false; }
+        return;
+      }
       const form = event.target.closest('[data-room-coordinates]');
       if (!form) return;
       event.preventDefault();

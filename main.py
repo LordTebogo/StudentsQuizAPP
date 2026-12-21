@@ -6801,6 +6801,23 @@ class AdminRoomCoordinatesUpdate(BaseModel):
     longitude: float = Field(ge=-180, le=180)
 
 
+class AdminRoomTitleUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=180)
+
+
+@app.patch("/admin/market-rooms/{listing_id}/title")
+def admin_update_room_title(listing_id: int, payload: AdminRoomTitleUpdate, _pin_ok: bool = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="Enter a room name")
+    item = db.query(Accommodation).filter(Accommodation.id == listing_id).with_for_update().first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Room listing not found")
+    item.title = title
+    db.commit()
+    return {"ok": True, "title": item.title}
+
+
 @app.patch("/admin/market-rooms/{listing_id}/coordinates")
 def admin_update_room_coordinates(listing_id: int, payload: AdminRoomCoordinatesUpdate, _pin_ok: bool = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
     item = db.query(Accommodation).filter(Accommodation.id == listing_id).with_for_update().first()

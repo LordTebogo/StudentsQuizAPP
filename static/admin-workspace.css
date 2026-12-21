@@ -36,3 +36,15 @@ body:has(.admin-app) .mobile-tabbar{display:none!important}
 @media(max-width:1000px){.admin-layout{grid-template-columns:1fr}.admin-sidebar{position:static;display:flex;gap:5px;overflow-x:auto;padding:10px;scrollbar-width:thin}.admin-sidebar-label,.admin-sidebar-note{display:none}.admin-sidebar button{flex:0 0 auto;width:auto;white-space:nowrap;padding-inline:15px}}
 @media(max-width:720px){.admin-app.wrap{width:min(100% - 24px,1460px)}.admin-intro{align-items:start;margin-top:22px}.admin-private-pill{display:none}.admin-shortcuts{grid-template-columns:repeat(2,minmax(0,1fr))}.admin-app .admin-grid{grid-template-columns:1fr}.admin-gate-hero{margin-top:32px}.admin-gate .safety-banner{display:block}.admin-gate .safety-banner span{display:block;margin-top:4px}}
 @media(max-width:480px){.admin-shortcuts{grid-template-columns:1fr}.admin-shortcuts button{min-height:118px}.admin-welcome{padding:22px}.admin-gate.wrap{width:calc(100% - 24px)}.admin-gate>.card{padding:19px}}
+
+/* Room title editing in the market moderation cards. */
+.admin-app .room-title-form {
+  display: flex; align-items: end; flex-wrap: wrap; gap: 8px 12px;
+  margin: 14px 0; padding: 12px; border: 1px solid #d6e5dc;
+  border-radius: 12px; background: #f3f9f5;
+}
+.admin-app .room-title-form label { flex: 1 1 210px; margin: 0; }
+.admin-app .room-title-form input { display: block; width: 100%; margin-top: 5px; }
+.admin-app .room-title-form button { margin: 0; }
+.admin-app .room-title-form [data-title-status] { flex-basis: 100%; margin: 0; font-size: .85rem; }
+.admin-app .room-title-form [data-title-status]:empty { display: none; }
