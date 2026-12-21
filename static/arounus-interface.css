@@ -1,0 +1,131 @@
+/* Shared daylight presentation for Arounus pages outside the main workspaces. */
+body.arounus-interface {
+  --au-ink: #203832;
+  --au-muted: #526961;
+  --au-teal: #086f60;
+  --au-mint: #e4f4ed;
+  --au-lilac: #6655a5;
+  --au-line: #d9e7df;
+  --au-shadow: 0 8px 26px rgba(28, 62, 49, .07);
+  color: var(--au-ink);
+  color-scheme: light;
+  background: radial-gradient(ellipse at 95% 0, #eeeaff 0, transparent 30rem),
+    radial-gradient(ellipse at 10% 0, #e2f4eb 0, transparent 32rem), #f5f8f6 !important;
+}
+
+.arounus-interface :is(h1, h2, h3) { letter-spacing: -.035em; }
+.arounus-interface :is(p, li) { overflow-wrap: break-word; }
+.arounus-interface :focus-visible { outline: 3px solid #7964bd; outline-offset: 3px; }
+.arounus-interface :is(.card, .tool-card, .vacancy-card, .plan, .trust-item) {
+  border: 1px solid var(--au-line);
+  border-radius: 20px;
+  background: #fff;
+  color: var(--au-ink);
+  box-shadow: var(--au-shadow);
+}
+.arounus-interface :is(.card, .tool-card, .vacancy-card, .plan) > :is(h2, h3):first-child {
+  color: var(--au-ink);
+}
+.arounus-interface :is(.guide-hero, .comrade-hero, .vacancies-hero) {
+  border: 1px solid #4b7771;
+  border-radius: 24px;
+  color: #f4fff9;
+  background: linear-gradient(120deg, #123e37, #24564e 57%, #4b4072) !important;
+  box-shadow: 0 14px 32px rgba(26, 67, 56, .14);
+}
+.arounus-interface :is(.guide-hero, .comrade-hero, .vacancies-hero) :is(h1, h2) { color: #fff; }
+.arounus-interface :is(.guide-hero, .comrade-hero, .vacancies-hero) p { color: #d3e9df; }
+.arounus-interface :is(.guide-hero, .comrade-hero, .vacancies-hero) :is(.kicker, .vacancies-kicker) { color: #bcf2db; }
+.arounus-interface :is(.btn, .about-button, .vacancy-apply, .back, .messages-back, .messages-market) {
+  border-radius: 12px;
+}
+.arounus-interface :is(.guide-toc, .vacancies-pay, .vacancies-next, .status) {
+  border-color: var(--au-line);
+  border-radius: 18px;
+}
+.arounus-interface :is(.guide-toc, .vacancies-pay, .vacancies-next) { background: #e8f4ed; }
+.arounus-interface .guide-hero { max-width: none; margin: 24px 0; padding: clamp(22px, 4vw, 44px); }
+.arounus-interface .guide-hero h1 { margin: 9px 0; font-size: clamp(2rem, 4vw, 3.2rem); line-height: 1.1; }
+.arounus-interface .guide-steps li { background: #f0f7f2; border-color: #d9e7df; }
+.arounus-interface .guide-steps li::before { background: #086f60; color: #fff; }
+.arounus-interface .btn { text-transform: none; letter-spacing: 0; font-family: var(--font-body, system-ui, sans-serif); }
+
+/* A small, keyboard-accessible route switcher for secondary pages. */
+.au-utility-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: min(820px, calc(100% - 24px)); margin: 18px auto 0; padding: 9px 12px;
+  border: 1px solid #d9e7df; border-radius: 16px; background: #fff;
+  box-shadow: 0 8px 26px rgba(28, 62, 49, .07);
+}
+.au-utility-brand { display: inline-flex; align-items: center; gap: 8px; color: #203832; text-decoration: none; font: 750 19px/1.2 system-ui, sans-serif; }
+.au-utility-brand img { width: 34px; height: 34px; object-fit: contain; }
+.au-route-menu {
+  position: relative; flex: 0 0 auto; margin: 0; padding: 0; border: 0; background: transparent;
+  color: #203832; font: 600 14px/1.4 system-ui, sans-serif;
+}
+.au-route-menu > summary {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px; padding: 8px 13px; border: 1px solid #bfd5ca;
+  border-radius: 12px; color: #086f60; background: #fff; cursor: pointer; list-style: none;
+  font: 700 14px/1.4 system-ui, sans-serif;
+}
+.au-route-menu > summary::-webkit-details-marker { display: none; }
+.au-route-menu > summary svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.au-route-menu[open] > summary, .au-route-menu > summary:hover { background: #e4f4ed; }
+.au-route-menu__links {
+  position: absolute; top: calc(100% + 7px); right: 0; z-index: 30;
+  display: grid; gap: 2px; width: 210px; padding: 8px;
+  border: 1px solid #d9e7df; border-radius: 16px; background: #fff;
+  box-shadow: 0 14px 35px rgba(28, 62, 49, .16);
+}
+.au-route-menu:not([open]) .au-route-menu__links { display: none; }
+.au-route-menu__links a {
+  display: flex; align-items: center; min-height: 42px; padding: 8px 12px;
+  border-radius: 9px; color: #203832; text-decoration: none; font: 600 14px/1.4 system-ui, sans-serif;
+}
+.au-route-menu__links a:hover, .au-route-menu__links a[aria-current="page"] { background: #e4f4ed; color: #086f60; }
+.arounus-interface :is(header.top, .about-header, .vacancies-header, .au-utility-header) .au-route-menu__links {
+  display: grid; max-width: none; overflow: visible;
+}
+.arounus-interface :is(header.top, .about-header, .vacancies-header, .au-utility-header) .au-route-menu:not([open]) .au-route-menu__links { display: none; }
+.arounus-interface :is(header.top, .about-header, .vacancies-header, .au-utility-header) .au-route-menu__links a {
+  min-height: 42px; padding: 8px 12px; border: 0; border-radius: 9px;
+  color: #203832; font: 600 14px/1.4 system-ui, sans-serif; letter-spacing: 0; text-transform: none;
+}
+.arounus-interface :is(header.top, .about-header, .vacancies-header, .au-utility-header) .au-route-menu__links a:hover,
+.arounus-interface :is(header.top, .about-header, .vacancies-header, .au-utility-header) .au-route-menu__links a[aria-current="page"] {
+  background: #e4f4ed; color: #086f60;
+}
+
+/* The market keeps its compact search controls and gives listings a clear heading. */
+.campus-home .results-heading { justify-content: space-between; align-items: center; gap: 16px; margin: 22px 0 12px; }
+.au-market-intro { min-width: 0; }
+.au-market-intro > span {
+  display: inline-flex; padding: 4px 9px; border-radius: 99px;
+  background: #e4f4ed; color: #086f60; font: 750 .68rem/1.4 system-ui, sans-serif;
+  letter-spacing: .09em; text-transform: uppercase;
+}
+.campus-home .au-market-intro h1 { margin: 7px 0 2px; color: #203832; font-size: clamp(1.65rem, 3vw, 2.4rem); line-height: 1.12; }
+.au-market-intro p { margin: 4px 0 0; color: #526961; font-size: .92rem; line-height: 1.45; }
+.campus-home .campus-card {
+  border: 1px solid #d9e7df; border-radius: 20px; background: #fff; color: #203832;
+  box-shadow: 0 8px 26px rgba(28, 62, 49, .07); overflow: hidden;
+}
+.campus-home .campus-card :is(h3, .card-price) { color: #203832; }
+.campus-home .campus-card :is(.card-provider, .card-location, .card-description, .card-meta) { color: #526961; }
+.campus-home .campus-card .card-kind { color: #086f60; }
+.campus-home .market-empty { border-radius: 20px; background: #fff; color: #203832; border-color: #d9e7df; }
+
+@media (max-width: 700px) {
+  .arounus-interface header.top { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .arounus-interface header.top > nav { order: 3; flex: 1 0 100%; max-width: 100%; flex-wrap: wrap; overflow: visible; }
+  .arounus-interface header.top > .au-route-menu { order: 2; margin-left: auto; }
+  .arounus-interface :is(.about-header, .vacancies-header) { flex-wrap: wrap; }
+  .arounus-interface :is(.about-header, .vacancies-header) > .au-route-menu { margin-left: auto; }
+  .au-route-menu > summary { min-height: 44px; padding: 8px 10px; }
+  .campus-home .results-heading { margin-top: 16px; align-items: flex-start; }
+  .au-market-intro p { font-size: .85rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .au-route-menu *, .arounus-interface .campus-card { transition: none !important; }
+}
