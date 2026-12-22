@@ -8759,6 +8759,8 @@ async def ocr_document(
 # ---------------------------------------------------------------------------
 _live_rooms: dict[str, dict[str, dict]] = {}
 LIVE_ROOM_LIMIT = 100
+LIVE_TUTOR_RECONNECT_SECONDS = 60
+_live_tutor_grace: dict[str, dict] = {}
 LIVE_SLIDE_MAX_BYTES = 25 * 1024 * 1024
 LIVE_SLIDE_MAX_PAGES = 100
 _live_presentations: dict[str, dict] = {}
@@ -8785,11 +8787,18 @@ def _live_classroom(db: Session, code: str):
     return db.query(LiveClassroom).filter(LiveClassroom.room_code == code).first()
 
 
+def _live_room_available(code: str, tutor_id: Optional[int] = None) -> bool:
+    grace = _live_tutor_grace.get(code)
+    if grace and grace["deadline"] > time.monotonic() and (tutor_id is None or grace["account_id"] == tutor_id):
+        return True
+    return any(
+        member["role"] == "lecturer" and (tutor_id is None or member["account_id"] == tutor_id)
+        for member in _live_rooms.get(code, {}).values()
+    )
+
+
 def _live_classroom_active(classroom) -> bool:
-    return bool(classroom and any(
-        member.get("role") == "lecturer" and member.get("account_id") == classroom.lecturer_id
-        for member in _live_rooms.get(classroom.room_code, {}).values()
-    ))
+    return bool(classroom and _live_room_available(classroom.room_code, classroom.lecturer_id))
 
 
 def _live_guest_secret(code: str) -> str:
@@ -8924,7 +8933,7 @@ def _require_live_voice_peer(request: Request, room_code: str, db: Session):
     room = _live_rooms.get(code)
     peer_id = request.headers.get("X-Live-Peer-Id", "")
     peer = room.get(peer_id) if room else None
-    if not peer or not any(member["role"] == "lecturer" for member in room.values()):
+    if not peer or not _live_room_available(code):
         raise HTTPException(status_code=403, detail="Join this live classroom to use voice notes")
     token_header = {"lecturer": "X-Lecturer-Token", "student": "X-Student-Token", "guest": "X-Live-Guest-Token"}[peer["role"]]
     account_id, _, avatar = _authorize_live_participant(db, _live_classroom(db, code), peer["role"], request.headers.get(token_header, ""))
@@ -8951,7 +8960,7 @@ async def send_live_voice_note(room_code: str, note_id: str, request: Request, d
     if data[offset:offset + len(signature)] != signature:
         raise HTTPException(status_code=400, detail="The recording could not be read")
     # The connection may have disappeared while the body was arriving.
-    if _live_rooms.get(code) is not room or room.get(peer_id) is not peer or not any(member["role"] == "lecturer" for member in room.values()):
+    if _live_rooms.get(code) is not room or room.get(peer_id) is not peer or not _live_room_available(code):
         raise HTTPException(status_code=409, detail="This classroom has ended or reconnected")
 
     notes = _live_voice_notes.get(code, {})
@@ -9265,6 +9274,46 @@ async def _live_broadcast(room: dict[str, dict], message: dict, exclude: Optiona
         await asyncio.gather(*sends, return_exceptions=True)
 
 
+def _live_tutor_grace_notice(code: str):
+    grace = _live_tutor_grace.get(code)
+    if grace:
+        return {"type": "tutor-reconnecting", "seconds": max(0, math.ceil(grace["deadline"] - time.monotonic()))}
+    return None
+
+
+async def _end_live_classroom(code: str, room: dict[str, dict], message: Optional[str] = None):
+    if _live_rooms.get(code) is not room:
+        return
+    _live_rooms.pop(code)
+    grace = _live_tutor_grace.pop(code, None)
+    if grace and grace["task"] is not asyncio.current_task():
+        grace["task"].cancel()
+    _live_voice_notes.pop(code, None)
+    deck = _live_presentations.pop(code, None)
+    if deck:
+        _clear_live_slide_cache(deck["deck_id"])
+    remaining = room.copy()
+    room.clear()
+    await _live_broadcast(remaining, {"type": "room-ended", "message": message})
+    if remaining:
+        await asyncio.gather(*(member["socket"].close(code=1000) for member in remaining.values()), return_exceptions=True)
+
+
+def _start_live_tutor_grace(code: str, room: dict[str, dict], peer_id: str, account_id: int):
+    deadline = time.monotonic() + LIVE_TUTOR_RECONNECT_SECONDS
+
+    async def expire():
+        await asyncio.sleep(max(0, deadline - time.monotonic()))
+        grace = _live_tutor_grace.get(code)
+        if grace and grace["task"] is asyncio.current_task():
+            await _end_live_classroom(code, room, "The tutor could not reconnect. This classroom has ended.")
+
+    _live_tutor_grace[code] = {
+        "peer_id": peer_id, "account_id": account_id, "deadline": deadline,
+        "task": asyncio.create_task(expire()),
+    }
+
+
 @app.websocket("/ws/live/{room_code}")
 async def live_lesson_socket(websocket: WebSocket, room_code: str):
     room_code = re.sub(r"[^A-Z0-9_-]", "", room_code.upper())[:32]
@@ -9274,6 +9323,7 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
     await websocket.accept()
     peer_id = secrets.token_urlsafe(8)
     role = ""; display_name = ""; joined = False
+    deliberate_leave = False
     try:
         auth = await asyncio.wait_for(websocket.receive_json(), timeout=10)
         token = str(auth.get("token", "")); role = str(auth.get("role", ""))
@@ -9296,7 +9346,9 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
                 await websocket.close(code=1008)
                 return
             room = _live_rooms.setdefault(room_code, {})
-        if len(room) >= LIVE_ROOM_LIMIT:
+        # Keep the last tutor's seat available until they reconnect or time runs out.
+        reserved = int(role != "lecturer" and room_code in _live_tutor_grace)
+        if len(room) >= LIVE_ROOM_LIMIT - reserved:
             await websocket.send_json({"type": "error", "message": "This live lesson is full"})
             await websocket.close(code=1008)
             return
@@ -9304,19 +9356,34 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
         participants = [{"id": existing_id, "name": member["name"], "role": member["role"]} for existing_id, member in room.items()]
         room[peer_id] = {"socket": websocket, "name": display_name, "role": role, "account_id": account_id}
         joined = True
+        resumed = _live_tutor_grace.pop(room_code, None) if role == "lecturer" else None
+        deck = _live_presentations.get(room_code)
+        if resumed:
+            resumed["task"].cancel()
+            if deck and deck.get("owner_peer_id") == resumed["peer_id"]:
+                deck["owner_peer_id"] = peer_id
+        presentation = _live_presentation_payload(deck)
         await websocket.send_json({
             "type": "welcome",
             "selfId": peer_id,
             "room": room_code,
             "participants": participants,
-            "presentation": _live_presentation_payload(_live_presentations.get(room_code)),
+            "presentation": presentation,
+            "tutorGrace": _live_tutor_grace_notice(room_code),
             "voiceNotes": [note["event"] for note in _live_voice_notes.get(room_code, {}).values()],
         })
+        if resumed:
+            await _live_broadcast(room, {"type": "tutor-reconnected", "presentation": presentation}, exclude=peer_id)
         await _live_broadcast(room, {"type": "peer-joined", "id": peer_id, "name": display_name, "role": role}, exclude=peer_id)
 
         while True:
             message = await websocket.receive_json()
             kind = message.get("type")
+            if kind == "tutor-leave" and role == "lecturer":
+                deliberate_leave = True
+                await websocket.send_json({"type": "tutor-leave-accepted"})
+                await websocket.close(code=1000)
+                break
             if kind == "reaction":
                 reaction_code = str(message.get("code", ""))
                 reaction_id = str(message.get("id", ""))[:160]
@@ -9393,28 +9460,24 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
     except (WebSocketDisconnect, asyncio.TimeoutError, ValueError, HTTPException):
         pass
     finally:
-        room = _live_rooms.get(room_code)
-        if joined and room:
+        if joined and _live_rooms.get(room_code) is room and peer_id in room:
             room.pop(peer_id, None)
-            if role == "lecturer" and not any(member["role"] == "lecturer" for member in room.values()):
-                _live_voice_notes.pop(room_code, None)
-            deck = _live_presentations.get(room_code)
-            if deck and deck.get("active") and deck.get("owner_peer_id") == peer_id:
-                deck["active"] = False
-                await _live_broadcast(room, {"type": "presentation-stop", "deck_id": deck["deck_id"]})
-            await _live_broadcast(room, {"type": "peer-left", "id": peer_id, "name": display_name})
-            if role == "lecturer" and not any(member["role"] == "lecturer" for member in room.values()):
-                await _live_broadcast(room, {"type": "room-ended"})
-                for member in list(room.values()):
-                    try: await member["socket"].close(code=1000)
-                    except Exception: pass
-                room.clear()
-            if not room:
-                _live_rooms.pop(room_code, None)
-                _live_voice_notes.pop(room_code, None)
-                deck = _live_presentations.pop(room_code, None)
-                if deck:
-                    _clear_live_slide_cache(deck["deck_id"])
+            last_tutor = role == "lecturer" and not any(member["role"] == "lecturer" for member in room.values())
+            if last_tutor:
+                if deliberate_leave:
+                    await _end_live_classroom(room_code, room)
+                else:
+                    _start_live_tutor_grace(room_code, room, peer_id, account_id)
+                    await _live_broadcast(room, _live_tutor_grace_notice(room_code))
+                    await _live_broadcast(room, {"type": "peer-left", "id": peer_id, "name": display_name})
+            else:
+                deck = _live_presentations.get(room_code)
+                if deck and deck.get("active") and deck.get("owner_peer_id") == peer_id:
+                    deck["active"] = False
+                    await _live_broadcast(room, {"type": "presentation-stop", "deck_id": deck["deck_id"]})
+                await _live_broadcast(room, {"type": "peer-left", "id": peer_id, "name": display_name})
+                if not room and room_code not in _live_tutor_grace:
+                    await _end_live_classroom(room_code, room)
         elif not joined:
             try:
                 await websocket.close(code=1008)
