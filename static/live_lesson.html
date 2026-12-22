@@ -57,7 +57,7 @@
     <p class="privacy-strip"><strong>Classroom privacy</strong> Classroom media and chat are temporary. The tutor can download voice notes during the lesson. Uploaded slides are removed when the classroom ends.</p>
   </div>
 </section>
-<section class="hidden" id="callArea"><button class="entry-enable-audio" id="enableClassAudio" type="button" hidden>Enable classroom audio</button><div class="live-head"><div><span class="kicker">Live now · <span id="participantCount">1</span> in class</span><h2 id="roomHeading">Live lesson</h2></div><div><span class="room-badge" id="roomBadge"></span> <button class="btn secondary" id="copyInvite" type="button">Copy invite</button></div></div><div class="classroom"><div><div class="video-grid" id="videoGrid"></div><p id="callStatus" class="muted" aria-live="polite">Connecting...</p><div class="media-settings"><label class="media-setting"><span>Camera</span><select id="cameraSelect" aria-label="Choose camera"></select></label><label class="media-setting"><span>Microphone</span><select id="microphoneSelect" aria-label="Choose microphone"></select></label><p id="deviceFeedback" class="muted device-feedback" aria-live="polite"></p></div><div class="call-controls"><button class="btn secondary control-button is-off" id="toggleMic" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8"/></svg></span><span class="control-label">Unmute to answer</span></button><button class="btn secondary control-button is-off" id="toggleCamera" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 10 20 7v10l-5-3"/><rect x="3" y="5" width="12" height="14" rx="2"/></svg></span><span class="control-label">Camera on</span></button><button class="btn secondary control-button" id="shareScreen" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M12 13V7M9 10l3-3 3 3"/></svg></span><span class="control-label">Share screen</span></button><button class="btn secondary danger-call control-button" id="leaveCall" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 14c5-4 11-4 16 0M7 12l-2 5M17 12l2 5"/></svg></span><span class="control-label">Leave</span></button></div></div><aside class="card chat-board"><h2>Class chat</h2><div class="chat-list" id="chatList"><p class="muted">Messages appear here during this lesson only.</p></div><form class="chat-compose" id="chatForm">
+<section class="hidden" id="callArea"><p class="tutor-reconnect-notice" id="tutorReconnectNotice" role="status" hidden><span>Tutor reconnecting…</span><time id="tutorReconnectClock" aria-hidden="true"></time></p><button class="entry-enable-audio" id="enableClassAudio" type="button" hidden>Enable classroom audio</button><div class="live-head"><div><span class="kicker">Live now · <span id="participantCount">1</span> in class</span><h2 id="roomHeading">Live lesson</h2></div><div><span class="room-badge" id="roomBadge"></span> <button class="btn secondary" id="copyInvite" type="button">Copy invite</button></div></div><div class="classroom"><div><div class="video-grid" id="videoGrid"></div><p id="callStatus" class="muted" aria-live="polite">Connecting...</p><div class="media-settings"><label class="media-setting"><span>Camera</span><select id="cameraSelect" aria-label="Choose camera"></select></label><label class="media-setting"><span>Microphone</span><select id="microphoneSelect" aria-label="Choose microphone"></select></label><p id="deviceFeedback" class="muted device-feedback" aria-live="polite"></p></div><div class="call-controls"><button class="btn secondary control-button is-off" id="toggleMic" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8"/></svg></span><span class="control-label">Unmute to answer</span></button><button class="btn secondary control-button is-off" id="toggleCamera" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 10 20 7v10l-5-3"/><rect x="3" y="5" width="12" height="14" rx="2"/></svg></span><span class="control-label">Camera on</span></button><button class="btn secondary control-button" id="shareScreen" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M12 13V7M9 10l3-3 3 3"/></svg></span><span class="control-label">Share screen</span></button><button class="btn secondary danger-call control-button" id="leaveCall" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 14c5-4 11-4 16 0M7 12l-2 5M17 12l2 5"/></svg></span><span class="control-label">Leave</span></button></div></div><aside class="card chat-board"><h2>Class chat</h2><div class="chat-list" id="chatList"><p class="muted">Messages appear here during this lesson only.</p></div><form class="chat-compose" id="chatForm">
   <div class="chat-voice-draft" id="chatVoiceDraft" hidden>
     <p id="chatVoiceDraftText"></p>
     <div id="chatVoicePreview" hidden></div>
@@ -137,6 +137,30 @@
 <style>
 /* Live room surfaces are scoped to the call so the lobby keeps its own theme. */
 html:has(#callArea:not(.hidden)), body:has(#callArea:not(.hidden)) { overflow: hidden; }
+#callArea .tutor-reconnect-notice {
+  position: fixed;
+  top: max(86px, 12dvh);
+  left: 50%;
+  z-index: 1065;
+  display: flex;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 14px;
+  border: 1px solid #f7ce805c;
+  border-radius: 16px;
+  background: #302846;
+  color: #fff5df;
+  font-size: .88rem;
+  font-weight: 650;
+  transform: translateX(-50%);
+  box-shadow: 0 8px 24px #0e102a8c;
+  pointer-events: none;
+}
+#callArea .tutor-reconnect-notice[hidden] { display: none !important; }
+.tutor-reconnect-notice time { color: #ffe1a5; font-variant-numeric: tabular-nums; }
 body #callArea:not(.hidden), body.nucleocampus-ui #callArea:not(.hidden) {
   --meeting-text: #f8f7ff;
   --meeting-muted: #c6c9e4;
@@ -569,6 +593,7 @@ $('joinCamera').onclick=()=>{prepareMeetingAudio();join(true)};$('joinListen').o
 function syncClassAudio(){const button=$('enableClassAudio');button.hidden=!(room&&room.canPlaybackAudio===false)}
 $('enableClassAudio').onclick=async()=>{try{await room?.startAudio();syncClassAudio()}catch(_){$('callStatus').textContent='Audio is blocked. Check your browser settings.'}};
 function bindRoom(){
+  const attachedRoom = room;
   if(RoomEvent.AudioPlaybackStatusChanged)room.on(RoomEvent.AudioPlaybackStatusChanged,syncClassAudio);
   room.on(RoomEvent.ParticipantConnected,participant=>{if(participant.attributes?.role!=='screen'){renderParticipant(participant);$('callStatus').textContent=`${participant.name||'A student'} joined`}updateCount()});
   room.on(RoomEvent.ParticipantDisconnected,participant=>{document.getElementById('participant-'+safeId(participant.identity))?.remove();updateCount();refreshStage()});
@@ -583,7 +608,19 @@ function bindRoom(){
   room.on(RoomEvent.MediaDevicesChanged,loadMediaDevices);
   room.on(RoomEvent.ActiveDeviceChanged,loadMediaDevices);
   room.on(RoomEvent.DataReceived,handleClassroomData);
-  room.on(RoomEvent.Disconnected,()=>{classroomVoice.reset();$('callStatus').textContent='Disconnected from the live lesson.';if(sessionRecorder?.state==='recording')stopSessionRecording()});
+  room.on(RoomEvent.Reconnected, () => {
+    if (room === attachedRoom) connectReactionSocket();
+  });
+  room.on(RoomEvent.Disconnected, () => {
+    if (room !== attachedRoom) return;
+    if (role === 'lecturer' && !$('callArea').classList.contains('hidden')) {
+      showClassroomEntry('You lost the connection. Start the classroom again to rejoin during the reconnect window.', false);
+      return;
+    }
+    classroomVoice.reset();
+    $('callStatus').textContent = 'Disconnected from the live lesson.';
+    if (sessionRecorder?.state === 'recording') stopSessionRecording();
+  });
 }
 
 const CLASS_REACTIONS=Object.freeze({like:{emoji:'👍',label:'Like'},love:{emoji:'❤️',label:'Love'},happy:{emoji:'😄',label:'Happy'},laugh:{emoji:'😂',label:'Laugh'},wow:{emoji:'😮',label:'Wow'},sad:{emoji:'😢',label:'Sad'}});let lastReactionAt=0,reactionActivityTimer=null;
@@ -596,19 +633,93 @@ function addHandActivity(name,raised){const empty=$('chatList').querySelector('.
 function receiveHandRaise(name,raised,participant){setParticipantHand(participant,raised,name);addHandActivity(name,raised);markChatUnread();showMeetingNotice(raised?`✋ ${name} raised a hand`:`${name} lowered their hand`);if(raised)playMeetingTone('hand')}
 async function toggleRaisedHand(){if(!room)return;prepareMeetingAudio();localHandRaised=!localHandRaised;const button=$('raiseHand'),now=Date.now(),event={type:'hand-raise',raised:localHandRaised,id:`${room.localParticipant.identity}-hand-${now}-${Math.random().toString(36).slice(2,7)}`};button?.classList.toggle('is-active',localHandRaised);button?.setAttribute('aria-pressed',String(localHandRaised));button?.setAttribute('aria-label',localHandRaised?'Lower hand':'Raise hand');button?.setAttribute('title',localHandRaised?'Lower hand':'Raise hand');setParticipantHand(room.localParticipant,localHandRaised);showMeetingNotice(localHandRaised?'✋ Your hand is raised':'You lowered your hand');rememberClassroomEvent(event.id);const payload=new TextEncoder().encode(JSON.stringify(event));try{await room.localParticipant.publishData(payload,{reliable:true,topic:'classroom-event'})}catch(_){}if(reactionSocket?.readyState===WebSocket.OPEN)reactionSocket.send(JSON.stringify(event))}
 function handleClassroomData(payload,participant,_kind,topic){try{const data=JSON.parse(new TextDecoder().decode(payload));if(data.type==='reaction'){if(!CLASS_REACTIONS[data.code]||!rememberClassroomEvent(data.id))return;showReaction(participant?.name||'A classmate',data.code,false);return}if(data.type==='chat'){if(data.id&&!rememberClassroomEvent(data.id))return;addChat(participant?.name||data.name||'Participant',data.text,participant);markChatUnread();playMeetingTone('message');return}if(data.type==='hand-raise'){if(!rememberClassroomEvent(data.id))return;receiveHandRaise(data.name||participant?.name||'A classmate',Boolean(data.raised),participant);return}if(String(data.type||'').startsWith('presentation-'))return;if(data.type==='recording-notice'){addRecordingAlert(data.text)}}catch(_){} }
+let tutorReconnectTimer = null, pendingTutorLeave = null;
+function showTutorReconnectNotice(grace) {
+  clearInterval(tutorReconnectTimer);
+  const notice = $('tutorReconnectNotice'), clock = $('tutorReconnectClock');
+  notice.hidden = !grace;
+  if (!grace) return;
+  const deadline = performance.now() + Math.max(0, Number(grace.seconds) || 0) * 1000;
+  const tick = () => {
+    const seconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+    clock.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    if (!seconds) clearInterval(tutorReconnectTimer);
+  };
+  tutorReconnectTimer = setInterval(tick, 250);
+  tick();
+}
+
+function stopClassroomSignalling() {
+  clearTimeout(reactionSocketRetry);
+  pendingTutorLeave?.(false);
+  const socket = reactionSocket;
+  reactionSocket = null;
+  selfPeerId = '';
+  socket?.close();
+}
+
+function showClassroomEntry(feedback, disconnect = true) {
+  const current = room;
+  room = null;
+  stopClassroomSignalling();
+  showTutorReconnectNotice(null);
+  classroomVoice.reset();
+  if (sessionRecorder?.state === 'recording') stopSessionRecording();
+  if (activePresentation) hidePresentation();
+  if (disconnect) current?.disconnect().catch(() => {});
+  sessionStorage.removeItem('nucleoActiveMeeting');
+  $('callArea').classList.add('hidden');
+  $('joinCard').classList.remove('hidden');
+  message(feedback);
+}
+
+function confirmTutorHangUp() {
+  const socket = reactionSocket;
+  if (!selfPeerId || socket?.readyState !== WebSocket.OPEN) {
+    return Promise.reject(new Error('The classroom is reconnecting. Try ending the lesson again when connected.'));
+  }
+  return new Promise((resolve, reject) => {
+    const settle = accepted => {
+      clearTimeout(timer);
+      pendingTutorLeave = null;
+      if (accepted) resolve();
+      else reject(new Error('Ending the lesson could not be confirmed. Reconnect and try again.'));
+    };
+    const timer = setTimeout(() => settle(false), 5000);
+    pendingTutorLeave = settle;
+    try { socket.send(JSON.stringify({type: 'tutor-leave'})); }
+    catch (_) { settle(false); }
+  });
+}
+
 function connectReactionSocket(){
-  if(!roomCode||!authToken||reactionSocket?.readyState===WebSocket.OPEN||reactionSocket?.readyState===WebSocket.CONNECTING)return;
+  if(!room||!roomCode||!authToken||reactionSocket?.readyState===WebSocket.OPEN||reactionSocket?.readyState===WebSocket.CONNECTING)return;
+  if(role==='lecturer'&&['reconnecting','signalReconnecting','disconnected'].includes(room.state))return;
   clearTimeout(reactionSocketRetry);
   const protocol=location.protocol==='https:'?'wss:':'ws:',socket=new WebSocket(`${protocol}//${location.host}/ws/live/${encodeURIComponent(roomCode)}`);
   reactionSocket=socket;
   socket.onopen=()=>socket.send(JSON.stringify({token:authToken,role}));
   socket.onmessage=event=>{if(reactionSocket!==socket)return;try{
     const data=JSON.parse(event.data);
-    if(data.type==='room-ended'||data.type==='error'){classroomVoice.reset();const text=data.message||'The tutor has ended this classroom.';clearTimeout(reactionSocketRetry);const current=room;room=null;current?.disconnect();sessionStorage.removeItem('nucleoActiveMeeting');sessionStorage.removeItem('liveGuestSession');$('callArea').classList.add('hidden');$('joinCard').classList.remove('hidden');message(text);return;}
+    if(data.type==='tutor-leave-accepted'){pendingTutorLeave?.(true);return;}
+    if(data.type==='room-ended'||data.type==='error'){
+      pendingTutorLeave?.(false);
+      sessionStorage.removeItem('liveGuestSession');
+      showClassroomEntry(data.message||'The tutor has ended this classroom.');
+      return;
+    }
     if(data.type==='welcome'){
       selfPeerId=String(data.selfId||'');
+      showTutorReconnectNotice(data.tutorGrace);
       if(Array.isArray(data.voiceNotes))for(const note of data.voiceNotes)classroomVoice.receive(note);
       if(data.presentation)renderPresentation(data.presentation);else syncPresentationUi();
+      return;
+    }
+    if(data.type==='tutor-reconnecting'){showTutorReconnectNotice(data);return;}
+    if(data.type==='tutor-reconnected'){
+      showTutorReconnectNotice(null);
+      if(data.presentation)renderPresentation(data.presentation);
+      showMeetingNotice('The tutor has reconnected.');
       return;
     }
     if(data.type==='reaction'&&CLASS_REACTIONS[data.code]&&rememberClassroomEvent(data.id)){showReaction(data.name||'A classmate',data.code,false);return}
@@ -619,7 +730,7 @@ function connectReactionSocket(){
     if(data.type==='presentation-page'){if(activePresentation&&data.deck_id===activePresentation.deck_id)renderPresentation({...activePresentation,page:Number(data.page)});return}
     if(data.type==='presentation-stop'&&(!activePresentation||data.deck_id===activePresentation.deck_id))hidePresentation();
   }catch(_){}};
-  socket.onclose=()=>{if(reactionSocket!==socket)return;reactionSocket=null;selfPeerId='';syncPresentationUi();if(room)reactionSocketRetry=setTimeout(connectReactionSocket,2500)};
+  socket.onclose=()=>{if(reactionSocket!==socket)return;reactionSocket=null;selfPeerId='';pendingTutorLeave?.(false);syncPresentationUi();if(room)reactionSocketRetry=setTimeout(connectReactionSocket,2500)};
   socket.onerror=()=>socket.close();
 }
 function showReaction(name,code,isLocal){const reaction=CLASS_REACTIONS[code],sky=$('reactionSky'),activity=$('reactionActivity');if(!reaction||!sky||!activity)return;const safeName=String(name||'A classmate').slice(0,60),floater=document.createElement('div'),emoji=document.createElement('span'),label=document.createElement('small');floater.className='floating-reaction';floater.dataset.reactionSender=safeName;floater.style.setProperty('--reaction-x',`${8+Math.random()*76}%`);floater.style.setProperty('--reaction-drift',`${Math.round(Math.random()*100-50)}px`);floater.style.setProperty('--reaction-rotate',`${Math.round(Math.random()*24-12)}deg`);floater.style.setProperty('--reaction-duration',`${3.8+Math.random()*1.2}s`);emoji.textContent=reaction.emoji;label.textContent=safeName;floater.append(emoji,label);while(sky.children.length>=24)sky.firstElementChild?.remove();sky.appendChild(floater);floater.addEventListener('animationend',()=>floater.remove(),{once:true});activity.textContent=`${isLocal?'You':safeName} reacted ${reaction.emoji} ${reaction.label}`;activity.classList.remove('is-visible');void activity.offsetWidth;activity.classList.add('is-visible');clearTimeout(reactionActivityTimer);reactionActivityTimer=setTimeout(()=>{activity.textContent='Choose a reaction';activity.classList.remove('is-visible')},4200)}
@@ -1359,7 +1470,24 @@ async function readyToLeaveRecording(){
   }
   return true;
 }
-$('leaveCall').onclick=async()=>{const button=$('leaveCall');button.disabled=true;try{if(!await readyToLeaveRecording())return;sessionStorage.removeItem('nucleoActiveMeeting');clearTimeout(reactionSocketRetry);reactionSocket?.close();reactionSocket=null;await room?.disconnect();sessionStorage.removeItem('liveGuestSession');location.href=role==='lecturer'?'/lecturers':role==='guest'?'/':'/students'}finally{button.disabled=false}};
+$('leaveCall').onclick = async () => {
+  const button = $('leaveCall');
+  button.disabled = true;
+  try {
+    if (!await readyToLeaveRecording()) return;
+    if (role === 'lecturer') await confirmTutorHangUp();
+    sessionStorage.removeItem('nucleoActiveMeeting');
+    sessionStorage.removeItem('liveGuestSession');
+    stopClassroomSignalling();
+    const current = room;
+    room = null;
+    classroomVoice.reset();
+    await current?.disconnect().catch(() => {});
+    location.href = role === 'lecturer' ? '/lecturers' : role === 'guest' ? '/' : '/students';
+  } catch (error) {
+    showMeetingNotice(error.message || 'Could not leave the classroom. Try again.');
+  } finally { button.disabled = false; }
+};
 document.addEventListener('click',async event=>{const link=event.target.closest?.('a[href]');if(!link||link.id==='recordingDownload'||link.hasAttribute('download')||(!sessionRecorder&&!recordingStopPromise&&!recordingNeedsConfirmation))return;event.preventDefault();if(await readyToLeaveRecording())location.href=link.href},true);
 </script><script src="/static/live-classroom-entry.js?v=4"></script><script>initLiveClassroomEntry();</script><script src="/static/pwa.js?v=18"></script><script>
 (() => {
