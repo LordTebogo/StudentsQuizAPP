@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v115";
+const OFFLINE_VERSION = "v116";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -7,7 +7,7 @@ const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
 // the app is installed. Keep this list limited to files that ship with the app.
 const APP_SHELL = [
   "/static/arounus-interface.css?v=1", "/static/arounus-interface.js?v=1",
-  "/static/module-live.js?v=2", "/static/module-live.css", "/static/live-entry.css?v=1", "/static/live-classroom-entry.js?v=3", "/static/live-invite.js?v=3",
+  "/static/module-live.js?v=2", "/static/module-live.css", "/static/live-entry.css?v=1", "/static/live-classroom-entry.js?v=4", "/static/live-invite.js?v=3",
   "/static/student-library.js?v=16", "/static/tutor-workspace.js?v=3",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",

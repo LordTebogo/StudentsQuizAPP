@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const vm = require('node:vm');
 const {JSDOM} = require('jsdom');
 const invite = require('../static/live-invite.js');
 const source = fs.readFileSync('static/live-classroom-entry.js', 'utf8');
@@ -10,7 +11,7 @@ function fixture(role, query = '', replies = {}) {
     {url:'https://arounus.com/live' + query, runScripts:'outside-only'});
   const w = dom.window, calls = [], joined = [], errors = [];
   w.$ = id => w.document.getElementById(id);
-  w.role = role; w.invited = ''; w.studentToken = 'student'; w.lecturerToken = 'tutor';
+  w.role = role; w.studentToken = 'student'; w.lecturerToken = 'tutor';
   w.NucleoLiveInvite = invite;
   w.message = text => errors.push(text);
   w.prepareMeetingAudio = () => {};
@@ -67,4 +68,57 @@ test('failed account check offers sign in and a retry', async () => {
   assert.match(f.w.$('joinIntro').textContent, /could not/);
   assert.ok([...f.w.document.querySelectorAll('a')].some(a => a.textContent === 'Sign in again'));
   f.close();
+});
+
+
+test('legacy shared invite derives its room from the link without a global invited variable', async () => {
+  const f = fixture('student', '?room=abcdef123456', {'/live/classrooms/ABCDEF123456/invite':classroom});
+  await f.run();
+  assert.equal(f.calls[0].url, '/live/classrooms/ABCDEF123456/invite');
+  assert.deepEqual(f.joined, [{camera:false, room:classroom.room}]);
+  assert.deepEqual(f.errors, []);
+  f.close();
+});
+test('module invitation opens without a global invited variable', async () => {
+  const f = fixture('student', '?module=BIO101&tutor=7&invite=1', {'/live/classrooms/by-module/BIO101/7':classroom});
+  await f.run();
+  assert.equal(f.calls[0].url, '/live/classrooms/by-module/BIO101/7');
+  assert.deepEqual(f.joined, [{camera:false, room:classroom.room}]);
+  assert.deepEqual(f.errors, []);
+  f.close();
+});
+test('general tutor entry loads assigned modules without a global invited variable', async () => {
+  const f = fixture('lecturer', '', {'/lecturer/me':{module_codes:['BIO101']}});
+  await f.run();
+  assert.equal(f.w.document.querySelector('select').value, 'BIO101');
+  assert.match(f.w.document.querySelector('.entry-field').textContent, /Session code: BIO101/);
+  assert.deepEqual(f.errors, []);
+  f.close();
+});
+
+
+test('actual classroom page initializes tutor entry', async () => {
+  const html = fs.readFileSync('static/live_lesson.html', 'utf8');
+  const dom = new JSDOM(html, {url:'https://arounus.com/live?module=BIO101', runScripts:'outside-only', pretendToBeVisual:true});
+  const w = dom.window, context = dom.getInternalVMContext(), calls = [];
+  try {
+    w.ResizeObserver = class { observe() {} disconnect() {} };
+    w.sessionStorage.setItem('activeRole', 'lecturer');
+    w.sessionStorage.setItem('lecturerToken', 'test-token');
+    w.fetch = async url => {
+      calls.push(url);
+      return {ok:true, json:async () => ({id:7, module_codes:['BIO101','CHE101']})};
+    };
+    const inline = [...w.document.scripts].find(script => !script.src && script.textContent.includes('const $=id=>document.getElementById(id)'));
+    assert.ok(inline, 'meeting initialization script is present');
+    vm.runInContext(fs.readFileSync('static/live-invite.js', 'utf8'), context);
+    vm.runInContext(inline.textContent, context);
+    vm.runInContext(source, context);
+    await vm.runInContext('initLiveClassroomEntry()', context);
+    assert.deepEqual(calls, ['/lecturer/me']);
+    assert.equal(w.document.getElementById('joinTitle').textContent, 'Start a live classroom');
+    assert.equal(w.document.querySelector('.entry-field select').value, 'BIO101');
+    assert.equal(w.document.getElementById('joinMessage').textContent, '');
+    assert.equal(w.document.querySelector('.entry-actions button').disabled, false);
+  } finally { w.close(); }
 });

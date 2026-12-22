@@ -509,7 +509,7 @@ async function readyToLeaveRecording(){
 }
 $('leaveCall').onclick=async()=>{const button=$('leaveCall');button.disabled=true;try{if(!await readyToLeaveRecording())return;sessionStorage.removeItem('nucleoActiveMeeting');clearTimeout(reactionSocketRetry);reactionSocket?.close();reactionSocket=null;await room?.disconnect();sessionStorage.removeItem('liveGuestSession');location.href=role==='lecturer'?'/lecturers':role==='guest'?'/':'/students'}finally{button.disabled=false}};
 document.addEventListener('click',async event=>{const link=event.target.closest?.('a[href]');if(!link||link.id==='recordingDownload'||link.hasAttribute('download')||(!sessionRecorder&&!recordingStopPromise&&!recordingNeedsConfirmation))return;event.preventDefault();if(await readyToLeaveRecording())location.href=link.href},true);
-</script><script src="/static/live-classroom-entry.js?v=3"></script><script>initLiveClassroomEntry();</script><script src="/static/pwa.js?v=18"></script><script>
+</script><script src="/static/live-classroom-entry.js?v=4"></script><script>initLiveClassroomEntry();</script><script src="/static/pwa.js?v=18"></script><script>
 (() => {
   const panel = document.getElementById('prejoinPanel');
   if (!panel) return;

@@ -2,6 +2,7 @@
 async function initLiveClassroomEntry() {
   const card = $('joinCard'), title = $('joinTitle'), intro = $('joinIntro');
   const params = new URLSearchParams(location.search);
+  const invited = NucleoLiveInvite.roomCode(params.get('room'));
   const moduleCode = NucleoLiveInvite.roomCode(params.get('module'));
   const tutorId = /^\d+$/.test(params.get('tutor') || '') ? params.get('tutor') : '';
   const isInvite = params.get('invite') === '1';
