@@ -2,20 +2,76 @@
 (() => {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const roleName = type => ({student:'Learner',lecturer:'Tutor',landlord:'Market contact',admin:'Administrator'}[type] || 'Private conversation');
-  const date = (value, short=false) => { const d=new Date(value); return isNaN(d)?'':new Intl.DateTimeFormat('en-ZA',short?{day:'numeric',month:'short'}:{hour:'2-digit',minute:'2-digit'}).format(d); };
+
+  const dayFormat = new Intl.DateTimeFormat('en-ZA', {day:'numeric', month:'short'});
+  const fullDayFormat = new Intl.DateTimeFormat('en-ZA', {day:'numeric', month:'long', year:'numeric'});
+  const timeFormat = new Intl.DateTimeFormat('en-ZA', {hour:'2-digit', minute:'2-digit'});
+  const date = value => value && !isNaN(new Date(value)) ? timeFormat.format(new Date(value)) : '';
+  function dayLabel(value, short = false) {
+    if (!value || isNaN(new Date(value))) return '';
+    const day = new Date(value), today = new Date();
+    if (day.toDateString() === today.toDateString()) return short ? date(value) : 'Today';
+    today.setDate(today.getDate() - 1);
+    if (day.toDateString() === today.toDateString()) return 'Yesterday';
+    return (short ? dayFormat : fullDayFormat).format(day);
+  }
+
+  const icons = {
+    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+    refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1"/>',
+    chat: '<path d="M15 4H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1v4l5-4h3a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Z"/><path d="M20 9v7a2 2 0 0 1-2 2h-3M8 10h5"/>',
+    back: '<path d="M19 12H5m6-6-6 6 6 6"/>',
+    lock: '<rect x="5.5" y="10" width="13" height="10" rx="2"/><path d="M8.5 10V7a3.5 3.5 0 1 1 7 0v3"/>',
+    send: '<path d="m3.5 10 17-6.5-6.5 17-3.5-7-7-3.5Zm7 3.5 5-5"/>',
+    pending: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
+    failed: '<circle cx="12" cy="12" r="8"/><path d="M12 8v5m0 3h.01"/>',
+    read: '<path d="m2 12 4 4 9-9m-4 8 2 2 9-9"/>',
+    sent: '<path d="m5 12 4 4L19 6"/>'
+  };
+  const icon = name => '<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + icons[name] + '</svg>';
+
   function avatar(name, url) {
     let safe=''; try { const u=new URL(url,location.origin); if(url && ['http:','https:'].includes(u.protocol))safe=u.href; } catch (_) {}
     const initials=String(name||'?').trim().split(/\s+/).slice(0,2).map(p=>Array.from(p)[0]||'').join('').toUpperCase();
-    return `<span class="chat-avatar" aria-hidden="true"><span>${esc(initials)}</span>${safe?`<img src="${esc(safe)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:''}</span>`;
+    const tint = Array.from(initials).reduce((sum, char) => sum + char.codePointAt(0), 0) % 4;
+    return `<span class="chat-avatar" aria-hidden="true" data-tint="${tint}"><span>${esc(initials)}</span>${safe?`<img src="${esc(safe)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:''}</span>`;
   }
   function mount(host, config) {
     host._arounusChat?.destroy();
-    let rows=[],contacts=[],selected=null,filter='',busy=false,loading=false,dead=false,timer,signature='',messagesLoaded=false;
+    let rows=[],contacts=[],selected=null,filter='',unreadOnly=false,busy=false,loading=false,dead=false,timer,signature='',messagesLoaded=false;
     const drafts=new Map(),readPending=new Set(),pending=new Map(); let threads=new Map();
     host.classList.add('arounus-chat');
-    host.innerHTML=`<aside class="chat-sidebar" aria-label="Conversations"><div class="chat-list-heading"><div><span class="chat-kicker">YOUR INBOX</span><h3>Chats <span data-chat-count></span></h3></div><button type="button" class="chat-refresh" aria-label="Refresh conversations">↻</button></div><label class="chat-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search people or messages" aria-label="Search conversations"></label><div class="chat-contacts"></div></aside><section class="chat-conversation" aria-label="Selected conversation"><div class="chat-welcome"><span aria-hidden="true">◌</span><h3>Your conversations, together</h3><p>Choose a name to read your conversation or send a message.</p></div></section><p class="chat-status" role="status" aria-live="polite"></p>`;
-    const list=host.querySelector('.chat-contacts'),pane=host.querySelector('.chat-conversation'),status=host.querySelector('.chat-status');
-    list.innerHTML='<div class="chat-empty" role="status">Loading chats…</div>';
+
+    host.innerHTML = `
+      <aside class="chat-sidebar" aria-label="Conversations">
+        <div class="chat-list-heading">
+          <h3>Chats</h3>
+          <button type="button" class="chat-refresh" aria-label="Refresh conversations" title="Refresh conversations">${icon('refresh')}</button>
+        </div>
+        <label class="chat-search">
+          ${icon('search')}
+          <input type="search" placeholder="Search chats" aria-label="Search people or messages">
+        </label>
+        <div class="chat-filters" aria-label="Filter chats" role="group">
+          <button type="button" class="chat-filter" data-chat-filter="all" aria-pressed="true">All chats</button>
+          <button type="button" class="chat-filter" data-chat-filter="unread" aria-pressed="false">Unread</button>
+        </div>
+        <div class="chat-contacts"></div>
+      </aside>
+      <section class="chat-conversation" aria-label="Selected conversation">
+        <div class="chat-welcome">
+          <div class="chat-welcome-art" aria-hidden="true"><span>${icon('chat')}</span></div>
+          <h3>Pick a chat</h3>
+          <p>Choose a conversation to read or send a message.</p>
+        </div>
+      </section>
+      <p class="chat-status" role="status" aria-live="polite"></p>`;
+    const list = host.querySelector('.chat-contacts');
+    const pane = host.querySelector('.chat-conversation');
+    const status = host.querySelector('.chat-status');
+    const search = host.querySelector('input[type=search]');
+    const filters = [...host.querySelectorAll('[data-chat-filter]')];
+    list.innerHTML = '<div class="chat-empty" role="status">Loading chats…</div>';
     const keyFor=r=>r.review_only?`review:${[r.sender_type+':'+(r.sender_id??'anonymous-'+r.id),r.recipient_type+':'+r.recipient_id].sort().join('|')}`:`${r.peer_type}:${r.peer_id??('anonymous-'+r.id)}`;
     function build() {
       threads=new Map();
@@ -28,12 +84,41 @@
       });
       drawList();
     }
+
     function drawList() {
-      const all=[...threads.values()].sort((a,b)=>String(b.latest?.created_at||'').localeCompare(String(a.latest?.created_at||''))||a.name.localeCompare(b.name));
-      const matches=all.filter(t=>(t.name+' '+t.messages.map(m=>m.content).join(' ')).toLocaleLowerCase().includes(filter));
-      host.querySelector('[data-chat-count]').textContent=all.length||'';
-      list.innerHTML=matches.map(t=>`<button type="button" class="chat-contact ${t.key===selected?'is-selected':''}" data-chat-key="${esc(t.key)}" aria-pressed="${t.key===selected}">${avatar(t.name,t.image)}<span class="chat-contact-copy"><span class="chat-contact-top"><strong>${esc(t.name)}</strong><time>${esc(date(t.latest?.created_at,true))}</time></span><span class="chat-contact-bottom"><span>${esc(t.latest?(t.latest.is_outgoing?'You: ':'')+t.latest.content:'Start a conversation')}</span>${t.unread?`<span class="chat-unread" aria-label="${t.unread} unread messages">${t.unread}</span>`:''}</span></span></button>`).join('')||(!messagesLoaded?'<div class="chat-empty" role="status">Loading chats…</div>':`<div class="chat-empty"><strong>${filter?'No matching chats':'No conversations yet'}</strong><p>${filter?'Try another name or word.':'Messages will appear here when someone gets in touch.'}</p></div>`);
-      list.querySelectorAll('[data-chat-key]').forEach(b=>b.addEventListener('click',()=>open(b.dataset.chatKey,true)));
+      const focusedKey = document.activeElement?.dataset.chatKey;
+      const all = [...threads.values()].sort((a,b) =>
+        String(b.latest?.created_at || '').localeCompare(String(a.latest?.created_at || '')) || a.name.localeCompare(b.name));
+      const matches = all.filter(t => (!unreadOnly || t.unread) &&
+        (t.name + ' ' + t.messages.map(m => m.content).join(' ')).toLocaleLowerCase().includes(filter));
+      if (matches.length) {
+        list.innerHTML = matches.map(t => `
+          <button type="button" class="chat-contact ${t.key === selected ? 'is-selected' : ''}"
+            data-chat-key="${esc(t.key)}" aria-pressed="${t.key === selected}">
+            ${avatar(t.name, t.image)}
+            <span class="chat-contact-copy">
+              <span class="chat-contact-top">
+                <strong>${esc(t.name)}</strong>
+                ${t.latest ? `<time datetime="${esc(t.latest.created_at)}">${esc(dayLabel(t.latest.created_at, true))}</time>` : ''}
+              </span>
+              <span class="chat-contact-bottom">
+                <span>${esc(t.latest ? (t.latest.is_outgoing ? 'You: ' : '') + t.latest.content : 'Start a conversation')}</span>
+                ${t.unread ? `<span class="chat-unread" aria-label="${t.unread} unread messages">${t.unread}</span>` : ''}
+              </span>
+            </span>
+          </button>`).join('');
+      } else if (!messagesLoaded) {
+        list.innerHTML = '<div class="chat-empty" role="status">Loading chats…</div>';
+      } else {
+        const [title, help] = filter ? ['No matching chats', 'Try another name or word.'] :
+          unreadOnly ? ['You’re all caught up', 'New unread chats will appear here.'] :
+          ['No conversations yet', 'Messages will appear here when someone gets in touch.'];
+        list.innerHTML = `<div class="chat-empty"><strong>${title}</strong><p>${help}</p></div>`;
+      }
+      if (focusedKey) {
+        const contact = [...list.querySelectorAll('[data-chat-key]')].find(button => button.dataset.chatKey === focusedKey);
+        (contact || filters.find(button => button.getAttribute('aria-pressed') === 'true'))?.focus({preventScroll:true});
+      }
     }
     function remember() { const text=pane.querySelector('textarea'); if(text&&selected)drafts.set(selected,{text:text.value,anonymous:!!pane.querySelector('[name=anonymous]')?.checked}); }
     function canReply(t) { return !t.review && (t.id!=null || t.type==='admin') && (!config.canReply || config.canReply(t)); }
@@ -45,17 +130,76 @@
       catch (_) { status.textContent='Read status could not update. It will retry when this chat opens again.'; }
       finally {readPending.delete(t.key)}
     }
-    function open(key, focus=false) {
-      if(selected!==key)remember(); const t=threads.get(key);if(!t)return;selected=key;host.classList.add('chat-is-open');drawList();
-      const draft=drafts.get(key)||{};
-      let previousDay='';
-      pane.innerHTML=`<header class="chat-header"><button class="chat-back" type="button" aria-label="Back to conversations">←</button>${avatar(t.name,t.image)}<div><h3 tabindex="-1">${esc(t.name)}</h3><p>${esc(t.review?'Conversation review':roleName(t.type))}</p></div><span class="chat-private">Private</span></header><div class="chat-log" role="log" aria-label="Conversation with ${esc(t.name)}" tabindex="0">${!messagesLoaded?'<div class="chat-empty" role="status">Loading messages…</div>':t.messages.map(m=>{const day=new Date(m.created_at).toLocaleDateString('en-ZA',{day:'numeric',month:'long',year:'numeric'});const divider=day!==previousDay?`<div class="chat-day">${esc(day)}</div>`:'';previousDay=day;const state=m.pending?'Sending':m.failed?'Failed to send':m.read_at?'Read':'Sent';const icon=m.pending?'🕒':m.failed?'!':m.read_at?'📖':'✓';return `${divider}<article class="chat-bubble ${m.is_outgoing?'chat-sent':'chat-received'}" ${m.local_key?`data-local-key="${esc(m.local_key)}"`:''}>${t.review?`<strong>${esc(m.sender_name)}</strong>`:''}<p>${esc(m.content)}</p><footer>${m.is_anonymous?'<span>Anonymous · </span>':''}<time datetime="${esc(m.created_at)}">${esc(date(m.created_at))}</time>${m.is_outgoing?`<span class="chat-delivery" aria-label="${state}" title="${state}"> ${icon}</span>`:''}</footer></article>`}).join('')||'<div class="chat-empty"><p>This is the beginning of your conversation.</p></div>'}</div>${canReply(t)?`<form class="chat-composer"><label class="chat-input-label"><span class="chat-sr-only">Message ${esc(t.name)}</span><textarea name="message" rows="1" maxlength="2000" placeholder="Write a message…" required>${esc(draft.text||'')}</textarea></label><button type="submit" class="chat-send" aria-label="Send message">Send <span aria-hidden="true">↗</span></button>${config.anonymous?`<label class="chat-anonymous"><input name="anonymous" type="checkbox" ${draft.anonymous?'checked':''}> Send anonymously <small>Your name and photo will be hidden; personal replies are unavailable.</small></label>`:''}</form>`:`<p class="chat-read-only">${t.review?'This conversation is available for review.':(t.id==null?'This sender’s identity is private. Personal replies are unavailable.':'Replies are unavailable for this contact.')}</p>`}`;
-      pane.querySelector('.chat-back').addEventListener('click',()=>{remember();host.classList.remove('chat-is-open');list.querySelector('[aria-pressed=true]')?.focus()});
-      pane.querySelector('form')?.addEventListener('submit',send);
-      pane.querySelector('textarea')?.addEventListener('input',remember);
-      pane.querySelector('img')?.addEventListener('error',e=>e.target.remove(),{once:true});
-      const log=pane.querySelector('.chat-log');log.scrollTop=log.scrollHeight;
-      if(focus)pane.querySelector('h3').focus();
+
+    function renderTimeline(t) {
+      if (!messagesLoaded) return '<div class="chat-empty" role="status">Loading messages…</div>';
+      if (!t.messages.length) return '<div class="chat-empty">Send a message to start the conversation.</div>';
+      let previousDay = '';
+      return t.messages.map(m => {
+        const day = dayLabel(m.created_at);
+        const divider = day && day !== previousDay ? `<div class="chat-day">${esc(day)}</div>` : '';
+        previousDay = day;
+        const [state, symbol] = m.pending ? ['Sending', 'pending'] : m.failed ? ['Failed to send', 'failed'] :
+          m.read_at ? ['Read', 'read'] : ['Sent', 'sent'];
+        return `${divider}<article class="chat-bubble ${m.is_outgoing ? 'chat-sent' : 'chat-received'}"
+          ${m.local_key ? `data-local-key="${esc(m.local_key)}"` : ''}>
+          ${t.review ? `<strong>${esc(m.sender_name)}</strong>` : ''}
+          <p>${esc(m.content)}</p>
+          <div class="chat-meta">
+            ${m.is_anonymous ? '<span>Anonymous ·</span>' : ''}
+            <time datetime="${esc(m.created_at)}">${esc(date(m.created_at))}</time>
+            ${m.is_outgoing ? `<span class="chat-delivery" role="img" data-state="${state}" aria-label="${state}" title="${state}">${icon(symbol)}</span>` : ''}
+          </div>
+        </article>`;
+      }).join('');
+    }
+    function renderComposer(t, draft) {
+      if (!canReply(t)) {
+        const text = t.review ? 'This conversation is available for review.' :
+          t.id == null ? 'This sender’s identity is private. Personal replies are unavailable.' :
+          'Replies are unavailable for this contact.';
+        return `<p class="chat-read-only">${text}</p>`;
+      }
+      return `<form class="chat-composer">
+        <label class="chat-input-label"><span class="chat-sr-only">Message ${esc(t.name)}</span>
+          <textarea name="message" rows="1" maxlength="2000" placeholder="Write a message…" required>${esc(draft.text || '')}</textarea>
+        </label>
+        <button type="submit" class="chat-send">${icon('send')}<span class="chat-send-label">Send<span class="chat-sr-only"> message</span></span></button>
+        ${config.anonymous ? `<label class="chat-anonymous">
+          <input name="anonymous" type="checkbox" ${draft.anonymous ? 'checked' : ''}> <span>Send anonymously</span>
+          <small>Your name and photo will be hidden. Personal replies are unavailable.</small>
+        </label>` : ''}
+      </form>`;
+    }
+    function open(key, focus = false) {
+      const t = threads.get(key);
+      if (!t) return;
+      if (selected !== key) remember();
+      selected = key;
+      host.classList.add('chat-is-open');
+      drawList();
+      pane.innerHTML = `
+        <header class="chat-header">
+          <button class="chat-back" type="button" aria-label="Back to conversations">${icon('back')}</button>
+          ${avatar(t.name, t.image)}
+          <div><h3 tabindex="-1">${esc(t.name)}</h3><p>${esc(t.review ? 'Conversation review' : roleName(t.type))}</p></div>
+          ${t.review ? '' : `<span class="chat-private" aria-label="Private conversation">${icon('lock')}<span>Private</span></span>`}
+        </header>
+        <div class="chat-log" role="log" aria-label="Conversation with ${esc(t.name)}" tabindex="0">${renderTimeline(t)}</div>
+        ${renderComposer(t, drafts.get(key) || {})}`;
+      pane.querySelector('.chat-back').addEventListener('click', () => {
+        remember();
+        host.classList.remove('chat-is-open');
+        (list.querySelector('[aria-pressed=true]') || filters.find(button => button.getAttribute('aria-pressed') === 'true'))?.focus();
+      });
+      pane.querySelector('form')?.addEventListener('submit', send);
+      pane.querySelector('textarea')?.addEventListener('input', remember);
+      pane.querySelector('[name=anonymous]')?.addEventListener('change', remember);
+      const sendButton = pane.querySelector('.chat-send');
+      if (sendButton) sendButton.disabled = busy;
+      const log = pane.querySelector('.chat-log');
+      log.scrollTop = log.scrollHeight;
+      if (focus) pane.querySelector('h3').focus();
       markRead(t);
     }
     async function send(event) {
@@ -65,15 +209,18 @@
       const local={local_key:localKey,id:localKey,peer_type:t.type,peer_id:t.id,peer_name:t.name,peer_image_url:t.image,
         content:text,is_outgoing:true,is_anonymous:anonymous,created_at:new Date().toISOString(),pending:true};
       for(const [oldKey,item] of pending)if(item.failed&&keyFor(item)===key&&item.content===text)pending.delete(oldKey);
-      busy=true;drafts.set(key,{text:'',anonymous});form.elements.message.value='';pending.set(localKey,local);build();if(selected===key)open(key);pane.querySelector('.chat-send').disabled=true;status.textContent='';
+      busy=true;drafts.set(key,{text:'',anonymous});form.elements.message.value='';pending.set(localKey,local);build();if(selected===key)open(key);status.textContent='';
       try {
         const sent=await config.send(t,text,anonymous);
         pending.delete(localKey);
         rows.push({...sent,peer_type:t.type,peer_id:t.id,peer_name:t.name,peer_image_url:t.image,is_outgoing:true,unread:false});
-        build();if(selected===key)open(key);refresh();
+        build();if(selected===key&&host.classList.contains('chat-is-open')){remember();open(key)}refresh();
       } catch(error) {
         local.pending=false;local.failed=true;build();
-        if(selected===key){drafts.set(key,{text,anonymous});open(key)}
+        if (selected === key) remember();
+        const currentDraft = drafts.get(key);
+        if (!currentDraft?.text.trim()) drafts.set(key, {text, anonymous});
+        if (selected === key && host.classList.contains('chat-is-open')) open(key);
         status.textContent=error.message||'Message could not send. Your text is ready to retry.';
       } finally {busy=false;const button=pane.querySelector('.chat-send');if(button)button.disabled=false}
     }
@@ -84,7 +231,16 @@
       finally{loading=false;if(!dead)button.disabled=false}
     }
     host.addEventListener('error',event=>{if(event.target.matches?.('.chat-avatar img'))event.target.remove()},true);
-    host.querySelector('input[type=search]').addEventListener('input',event=>{filter=event.target.value.toLocaleLowerCase();drawList()});
+    search.addEventListener('input', () => { filter = search.value.trim().toLocaleLowerCase(); drawList(); });
+    list.addEventListener('click', event => {
+      const contact = event.target.closest('[data-chat-key]');
+      if (contact) open(contact.dataset.chatKey, true);
+    });
+    filters.forEach(button => button.addEventListener('click', () => {
+      unreadOnly = button.dataset.chatFilter === 'unread';
+      filters.forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+      drawList();
+    }));
     host.querySelector('.chat-refresh').addEventListener('click',refresh);
     timer=setInterval(()=>{if(!host.isConnected){api.destroy();return}if(!document.hidden&&!host.closest('[hidden],.hidden')&&(!host.closest('dialog')||host.closest('dialog').open)&&host.getClientRects().length)refresh()},20000);
     const api={refresh,open:(type,id,name,image)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image});build()}open(key,true)},destroy:()=>{dead=true;clearInterval(timer);drafts.clear()},get count(){return rows.length}};
@@ -107,7 +263,9 @@ window.ArounusChat.installWorkspace = role => {
     if(role!=='admin'&&(!token||!card))return;
     if(role==='admin'&&!card){const wrap=document.getElementById('appWrap');if(!wrap||wrap.classList.contains('hidden'))return;card=document.createElement('section');card.id='adminMessagingCenter';card.className='card admin-panel';card.dataset.adminArea='people';card.hidden=location.hash!=='#people';wrap.appendChild(card)}
     if(card.dataset.chatInstalled)return;card.dataset.chatInstalled='true';
-    card.innerHTML='<div class="chat-workspace-heading"><div><span class="kicker">Private messages</span><h2>Conversations</h2></div></div><div id="'+(role==='student'?'studentMessagesList':'workspaceChats')+'"></div>';
+    const heading = card.classList.contains('messages-card') ? '' :
+      '<div class="chat-workspace-heading"><h2>Conversations</h2></div>';
+    card.innerHTML = heading + '<div id="' + (role === 'student' ? 'studentMessagesList' : 'workspaceChats') + '"></div>';
     let people=[];
     const chat=ArounusChat.mount(card.querySelector(role==='student'?'#studentMessagesList':'#workspaceChats'),{
       anonymous:role==='student',
