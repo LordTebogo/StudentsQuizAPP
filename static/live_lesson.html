@@ -60,9 +60,9 @@
 <section class="hidden" id="callArea"><button class="entry-enable-audio" id="enableClassAudio" type="button" hidden>Enable classroom audio</button><div class="live-head"><div><span class="kicker">Live now · <span id="participantCount">1</span> in class</span><h2 id="roomHeading">Live lesson</h2></div><div><span class="room-badge" id="roomBadge"></span> <button class="btn secondary" id="copyInvite" type="button">Copy invite</button></div></div><div class="classroom"><div><div class="video-grid" id="videoGrid"></div><p id="callStatus" class="muted" aria-live="polite">Connecting...</p><div class="media-settings"><label class="media-setting"><span>Camera</span><select id="cameraSelect" aria-label="Choose camera"></select></label><label class="media-setting"><span>Microphone</span><select id="microphoneSelect" aria-label="Choose microphone"></select></label><p id="deviceFeedback" class="muted device-feedback" aria-live="polite"></p></div><div class="call-controls"><button class="btn secondary control-button is-off" id="toggleMic" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8"/></svg></span><span class="control-label">Unmute to answer</span></button><button class="btn secondary control-button is-off" id="toggleCamera" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 10 20 7v10l-5-3"/><rect x="3" y="5" width="12" height="14" rx="2"/></svg></span><span class="control-label">Camera on</span></button><button class="btn secondary control-button" id="shareScreen" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M12 13V7M9 10l3-3 3 3"/></svg></span><span class="control-label">Share screen</span></button><button class="btn secondary danger-call control-button" id="leaveCall" type="button"><span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 14c5-4 11-4 16 0M7 12l-2 5M17 12l2 5"/></svg></span><span class="control-label">Leave</span></button></div></div><aside class="card chat-board"><h2>Class chat</h2><div class="chat-list" id="chatList"><p class="muted">Messages appear here during this lesson only.</p></div><form class="chat-compose" id="chatForm">
   <div class="chat-voice-draft" id="chatVoiceDraft" hidden>
     <p id="chatVoiceDraftText"></p>
+    <div id="chatVoicePreview" hidden></div>
     <div class="chat-voice-actions">
-      <button type="button" class="chat-voice-action" id="chatVoiceStop" hidden>Stop recording</button>
-      <button type="button" class="chat-voice-action" id="chatVoicePreview" aria-pressed="false" hidden>Play preview</button>
+      <button type="button" class="chat-voice-action chat-voice-icon" id="chatVoiceStop" aria-label="Stop recording" title="Stop recording" hidden></button>
       <button type="button" class="chat-voice-action" id="chatVoiceSend" hidden>Send voice note</button>
       <button type="button" class="chat-voice-action" id="chatVoiceCancel">Discard</button>
     </div>
@@ -389,7 +389,82 @@ body #callArea:not(.hidden), body.nucleocampus-ui #callArea:not(.hidden) {
 #callArea #chatVoiceSend { background: #4a367f; color: #fff; }
 #callArea .chat-voice-controls { margin-block: 4px; }
 #callArea .chat-voice-label { flex: 1 0 100%; }
-#callArea .chat-voice-time { font-variant-numeric: tabular-nums; }
+#callArea #chatVoicePreview { margin: 6px 0 9px; }
+#callArea #chatVoicePreview[inert] { opacity: .65; }
+#callArea .chat-voice-player {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid #c6bce9;
+  border-radius: 12px;
+  background: #f3efff;
+  color: #34275e;
+}
+#callArea .chat-voice-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: #514083;
+  color: #fff;
+}
+#callArea .chat-voice-icon:hover { background: #3e2e6b; }
+#callArea .chat-voice-icon svg { width: 21px; height: 21px; }
+#callArea #chatVoiceStop { background: #a52552; }
+#callArea #chatVoiceStop:hover { background: #8e1c45; }
+.chat-voice-timeline { min-width: 0; }
+#callArea .chat-voice-wave {
+  position: relative;
+  display: grid;
+  align-items: center;
+  height: 29px;
+  border-radius: 5px;
+}
+#callArea .chat-voice-wave:focus-within { outline: 2px solid #6646ae; outline-offset: 2px; }
+#callArea .chat-voice-bars {
+  display: grid;
+  grid-template-columns: repeat(30, minmax(0, 1fr));
+  align-items: center;
+  gap: 2px;
+  height: 23px;
+  pointer-events: none;
+}
+#callArea .chat-voice-bars span { height: var(--voice-peak, 24%); min-height: 2px; border-radius: 999px; background: #a197bd; }
+#callArea .chat-voice-bars .is-played { background: #594399; }
+#callArea .chat-voice-player.is-playing .chat-voice-bars .is-current { background: #107d75; }
+#callArea .chat-voice-seek {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+#callArea .chat-voice-seek:disabled { cursor: default; }
+#callArea .chat-voice-time { display: block; color: #574872; font-size: .71rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+#callArea .chat-voice-speed {
+  width: auto;
+  min-height: 40px;
+  margin: 0;
+  padding: 3px 5px;
+  border: 1px solid #baaddb;
+  border-radius: 8px;
+  appearance: auto;
+  background: #fff;
+  color: #34275e;
+  font: inherit;
+  font-size: .82rem;
+  font-weight: 720;
+  cursor: pointer;
+}
 
 #callArea.slides-active.slide-presenter:not(.side-panel-open) .slide-deck-stage{right:24px}
 #callArea.slides-active.side-panel-open .slide-deck-stage{right:374px}
@@ -917,9 +992,18 @@ function setupClassroomVoiceNotes() {
   const maxBytes = 768 * 1024, maxSeconds = 60;
   const formats = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/ogg;codecs=opus'];
   const extensions = {'audio/mp4': 'm4a', 'audio/webm': 'webm', 'audio/ogg': 'ogg'};
-  const time = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  let draft = null, playing = null;
+  const icons = {
+    stop: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>',
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5.6v12.8a.8.8 0 0 0 1.2.7l10-6.4a.8.8 0 0 0 0-1.4l-10-6.4a.8.8 0 0 0-1.2.7Z" fill="currentColor"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5.5v13m8-13v13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>'
+  };
+  const time = duration => {
+    const seconds = Math.max(0, Math.floor(duration));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  };
+  let draft = null, playing = null, playSequence = 0;
   record.innerHTML = MIC_ICON;
+  stop.innerHTML = icons.stop;
 
   function updateDraft() {
     const phase = draft?.phase;
@@ -927,7 +1011,7 @@ function setupClassroomVoiceNotes() {
     record.disabled = Boolean(draft);
     stop.hidden = phase !== 'recording';
     preview.hidden = send.hidden = phase !== 'ready' && phase !== 'sending';
-    preview.disabled = send.disabled = cancel.disabled = phase === 'sending';
+    preview.inert = send.disabled = cancel.disabled = phase === 'sending';
     if (phase === 'permission') draftText.textContent = 'Waiting for microphone permission…';
     else if (phase === 'finishing') draftText.textContent = 'Preparing voice note…';
     else if (phase === 'ready') draftText.textContent = `Voice note · ${time(draft.seconds)}. The tutor can download it during class.`;
@@ -938,23 +1022,130 @@ function setupClassroomVoiceNotes() {
     if (urls.delete(url)) URL.revokeObjectURL(url);
   }
 
-  function makeAudio(blob, toggle, playText, pauseText) {
-    const url = URL.createObjectURL(blob);
-    urls.add(url);
-    const audio = new Audio(url);
-    const update = () => {
-      toggle.textContent = audio.paused ? playText : pauseText;
-      toggle.setAttribute('aria-pressed', String(!audio.paused));
-    };
-    for (const event of ['play', 'pause', 'ended']) audio.addEventListener(event, update);
-    return {audio, url};
-  }
+  function buildPlayer(description, loadAudio) {
+    const element = document.createElement('div');
+    element.className = 'chat-voice-player';
+    element.innerHTML = `
+      <button type="button" class="chat-voice-action chat-voice-icon chat-voice-play"></button>
+      <div class="chat-voice-timeline">
+        <div class="chat-voice-wave">
+          <div class="chat-voice-bars" aria-hidden="true"></div>
+          <input class="chat-voice-seek" type="range" min="0" max="0" step="0.1" value="0" disabled>
+        </div>
+        <span class="chat-voice-time">0:00</span>
+      </div>
+      <select class="chat-voice-speed">
+        <option value="1">1×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+      </select>`;
+    const play = element.querySelector('.chat-voice-play'), seek = element.querySelector('.chat-voice-seek');
+    const speed = element.querySelector('.chat-voice-speed'), clock = element.querySelector('.chat-voice-time');
+    const waveform = element.querySelector('.chat-voice-bars');
+    const bars = Array.from({length: 30}, () => document.createElement('span'));
+    waveform.append(...bars);
+    seek.setAttribute('aria-label', `Seek within ${description}`);
+    speed.setAttribute('aria-label', `Playback speed for ${description}`);
+    let audio, url, durationFromSamples = 0, disposed = false, paintedBar = -1;
 
-  async function toggleAudio(audio) {
-    if (!audio.paused) { audio.pause(); return; }
-    playing?.pause();
-    playing = audio;
-    await audio.play();
+    function updateButton() {
+      const active = Boolean(audio && !audio.paused && !audio.ended);
+      const label = `${active ? 'Pause' : 'Play'} ${description}`;
+      play.innerHTML = active ? icons.pause : icons.play;
+      play.title = label;
+      play.setAttribute('aria-label', label);
+      element.classList.toggle('is-playing', active);
+    }
+
+    function updateProgress(position = audio?.currentTime || 0) {
+      const duration = Number.isFinite(audio?.duration) && audio.duration > 0 ? audio.duration : durationFromSamples;
+      seek.disabled = duration <= 0 || !audio?.readyState;
+      seek.max = String(duration);
+      seek.value = String(Math.min(position, duration));
+      seek.setAttribute('aria-valuetext', `${time(position)} of ${time(duration)}`);
+      clock.textContent = duration ? `${time(position)} / ${time(duration)}` : time(position);
+      const reached = duration > 0 ? Math.min(bars.length, Math.floor((position / duration) * bars.length)) : 0;
+      if (paintedBar !== reached) {
+        bars.forEach((bar, index) => {
+          bar.classList.toggle('is-played', index < reached);
+          bar.classList.toggle('is-current', index === reached);
+        });
+        paintedBar = reached;
+      }
+    }
+
+    async function drawWaveform(blob) {
+      const Decoder = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (!Decoder) return;
+      try {
+        const decoded = await new Decoder(1, 1, 16000).decodeAudioData(await blob.arrayBuffer());
+        if (disposed) return;
+        const samples = decoded.getChannelData(0);
+        const peaks = bars.map((_, index) => {
+          const start = Math.floor(index * samples.length / bars.length);
+          const end = Math.floor((index + 1) * samples.length / bars.length);
+          let peak = 0;
+          for (let i = start; i < end; i++) peak = Math.max(peak, Math.abs(samples[i]));
+          return peak;
+        });
+        const highest = Math.max(...peaks, 0.02);
+        bars.forEach((bar, index) => bar.style.setProperty('--voice-peak', `${18 + 82 * peaks[index] / highest}%`));
+        durationFromSamples = decoded.duration;
+        updateProgress();
+      } catch (_) {
+        // Some browsers can play a container that their waveform decoder cannot read.
+      }
+    }
+
+    function prepare(blob) {
+      url = URL.createObjectURL(blob);
+      urls.add(url);
+      audio = new Audio(url);
+      audio.playbackRate = Number(speed.value);
+      for (const event of ['play', 'pause', 'ended']) audio.addEventListener(event, updateButton);
+      for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'ended']) {
+        audio.addEventListener(event, () => updateProgress());
+      }
+      drawWaveform(blob);
+    }
+
+    play.onclick = async () => {
+      const sequence = ++playSequence;
+      status.textContent = '';
+      if (audio && !audio.paused) { audio.pause(); return; }
+      if (!audio) play.disabled = true;
+      try {
+        if (!audio) {
+          const blob = await loadAudio();
+          if (disposed || sequence !== playSequence) return;
+          prepare(blob);
+        }
+        if (playing !== audio) playing?.pause();
+        playing = audio;
+        await audio.play();
+      } catch (error) {
+        if (!disposed) status.textContent = error.name === 'NotAllowedError' ? 'Tap the play icon to listen.' : error.message || 'Could not play this voice note.';
+      } finally { play.disabled = false; }
+    };
+    speed.onchange = () => { if (audio) audio.playbackRate = Number(speed.value); };
+    seek.oninput = () => {
+      if (seek.disabled) return;
+      audio.currentTime = seek.valueAsNumber;
+      updateProgress(seek.valueAsNumber);
+    };
+    updateButton();
+    return {
+      element, play,
+      pause: () => audio?.pause(),
+      dispose() {
+        disposed = true;
+        if (audio) {
+          audio.pause();
+          if (playing === audio) playing = null;
+          audio.removeAttribute('src');
+          audio.load();
+        }
+        releaseUrl(url);
+      }
+    };
   }
 
   function discardDraft() {
@@ -964,12 +1155,9 @@ function setupClassroomVoiceNotes() {
       clearInterval(previous.timer);
       if (previous.recorder?.state === 'recording') previous.recorder.stop();
       previous.stream?.getTracks().forEach(track => track.stop());
-      previous.audio?.pause();
-      if (playing === previous.audio) playing = null;
-      releaseUrl(previous.url);
+      previous.player?.dispose();
     }
-    preview.textContent = 'Play preview';
-    preview.setAttribute('aria-pressed', 'false');
+    preview.replaceChildren();
     updateDraft();
   }
 
@@ -1022,10 +1210,11 @@ function setupClassroomVoiceNotes() {
         }
         capture.seconds = Math.max(1, Math.round(Math.min(maxSeconds, (performance.now() - capture.started) / 1000)));
         capture.blob = blob;
-        Object.assign(capture, makeAudio(blob, preview, 'Play preview', 'Pause preview'));
+        capture.player = buildPlayer('voice note preview', () => capture.blob);
+        preview.append(capture.player.element);
         capture.phase = 'ready';
         updateDraft();
-        preview.focus();
+        capture.player.play.focus();
       };
       recorder.start();
       capture.started = performance.now();
@@ -1046,10 +1235,6 @@ function setupClassroomVoiceNotes() {
   };
   stop.onclick = finishRecording;
   cancel.onclick = () => { discardDraft(); status.textContent = ''; record.focus(); };
-  preview.onclick = async () => {
-    try { await toggleAudio(draft.audio); }
-    catch (_) { status.textContent = 'Could not play this preview.'; }
-  };
 
   async function requestClip(id, {body, download = false} = {}) {
     if (!room || !selfPeerId) throw new Error('The classroom is reconnecting. Try again in a moment.');
@@ -1080,7 +1265,7 @@ function setupClassroomVoiceNotes() {
   send.onclick = async () => {
     const capture = draft;
     if (capture?.phase !== 'ready') return;
-    capture.audio.pause();
+    capture.player.pause();
     capture.phase = 'sending';
     status.textContent = '';
     updateDraft();
@@ -1114,26 +1299,9 @@ function setupClassroomVoiceNotes() {
     controls.className = 'chat-voice-controls';
     label.className = 'chat-voice-label';
     label.textContent = 'Voice note';
-    const play = action('Play');
-    play.setAttribute('aria-label', `Play or pause voice note from ${own ? 'you' : name}`);
-    play.setAttribute('aria-pressed', 'false');
-    const clip = {audio: null};
-    clips.set(note.id, clip);
-    controls.append(label, play);
-    play.onclick = async () => {
-      status.textContent = '';
-      try {
-        if (!clip.audio) {
-          play.disabled = true;
-          const blob = await requestClip(note.id);
-          if (!clips.has(note.id)) return;
-          Object.assign(clip, makeAudio(blob, play, 'Play', 'Pause'));
-        }
-        await toggleAudio(clip.audio);
-      } catch (error) {
-        if (clips.has(note.id)) status.textContent = error.name === 'NotAllowedError' ? 'Tap Play to listen to this voice note.' : error.message;
-      } finally { play.disabled = false; }
-    };
+    const player = buildPlayer(`voice note from ${own ? 'you' : name}`, () => requestClip(note.id));
+    clips.set(note.id, player);
+    controls.append(label, player.element);
     if (role === 'lecturer') {
       const download = action('Download');
       download.setAttribute('aria-label', `Download voice note from ${own ? 'you' : name}`);
@@ -1164,7 +1332,7 @@ function setupClassroomVoiceNotes() {
   function reset() {
     discardDraft();
     requests.forEach(controller => controller.abort());
-    clips.forEach(clip => { if (clip.audio) { clip.audio.pause(); clip.audio.removeAttribute('src'); clip.audio.load(); } });
+    clips.forEach(player => player.dispose());
     clips.clear();
     playing = null;
     urls.forEach(releaseUrl);
