@@ -72,6 +72,27 @@ class ModuleLiveClassroomTest(unittest.TestCase):
         main._live_rooms[alice] = {"host": {"role": "lecturer", "account_id": self.tutors[0]}}
         self.assertEqual(self.client.get(path, headers=self.student_headers).json()["selected"]["room"], alice)
 
+    def test_module_code_is_stable_and_discovery_is_scoped(self):
+        first = self.create(0, "BIO101")
+        self.assertEqual(first, self.create(0, "BIO101", True))
+        other_tutor = self.create(1, "BIO101")
+        other_module = self.create(2, "CHE101")
+        for room, tutor in zip((first, other_tutor, other_module), self.tutors):
+            main._live_rooms[room] = {"host": {"role": "lecturer", "account_id": tutor}}
+        result = self.client.get("/student/live-classrooms/BIO101", headers=self.student_headers).json()
+        self.assertIsNone(result["selected"])
+        self.assertEqual({s["room"] for s in result["alternatives"]}, {first, other_tutor, other_module})
+        self.assertEqual(self.client.get("/student/live-classrooms/PHY101", headers=self.student_headers).status_code, 403)
+        invite = self.client.get(f"/live/classrooms/by-module/BIO101/{self.tutors[0]}")
+        self.assertEqual(invite.json()["room"], first)
+        self.assertTrue(invite.json()["allow_guests"])
+        with self.sessions() as db:
+            db.query(StudentModule).filter(StudentModule.student_id == self.student,
+                                           StudentModule.module_code == "CHE101").delete()
+            db.commit()
+        sessions = self.client.get("/student/live-classrooms", headers=self.student_headers).json()["sessions"]
+        self.assertNotIn(other_module, {item["room"] for item in sessions})
+
     def test_guest_invitation_and_socket_access(self):
         closed = self.create(0, "BIO101")
         opened = self.create(1, "BIO101", True)

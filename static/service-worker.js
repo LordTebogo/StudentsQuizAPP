@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v114";
+const OFFLINE_VERSION = "v115";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -7,7 +7,7 @@ const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
 // the app is installed. Keep this list limited to files that ship with the app.
 const APP_SHELL = [
   "/static/arounus-interface.css?v=1", "/static/arounus-interface.js?v=1",
-  "/static/module-live.js", "/static/module-live.css", "/static/live-classroom-entry.js?v=2", "/static/live-invite.js?v=2",
+  "/static/module-live.js?v=2", "/static/module-live.css", "/static/live-entry.css?v=1", "/static/live-classroom-entry.js?v=3", "/static/live-invite.js?v=3",
   "/static/student-library.js?v=16", "/static/tutor-workspace.js?v=3",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",
@@ -183,6 +183,7 @@ self.addEventListener("fetch", event => {
   // an entire promotional video in the installed app's offline cache.
   if (url.origin === self.location.origin && url.pathname === '/static/media/campus-intro.mp4') return;
   if (url.origin === self.location.origin && (
+    url.pathname === '/student/live-classrooms' ||
     url.pathname.startsWith('/student/live-classrooms/') ||
     url.pathname.startsWith('/live/classrooms/')
   )) {

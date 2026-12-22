@@ -28,3 +28,10 @@ test('sign in ignores unrelated or external destinations', () => {
   }
   assert.equal(invite.shareUrl(origin, 'a b'), '');
 });
+
+test('module invitations survive sign in without exposing transport room codes', () => {
+  const live = new URL(origin + '/live?module=BIO101&tutor=7&invite=1');
+  const signIn = new URL(invite.loginUrl(live), origin);
+  assert.equal(invite.postLoginUrl(signIn), '/live?module=BIO101&tutor=7&invite=1');
+  assert.equal(invite.destination('/live?module=BIO101&tutor=bad', origin), '');
+});

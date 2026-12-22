@@ -12,6 +12,14 @@
     try {
       const url = new URL(value, origin);
       if (url.origin !== origin || !['/live', '/static/live_lesson.html'].includes(url.pathname)) return '';
+      const module = roomCode(url.searchParams.get('module'));
+      const tutor = url.searchParams.get('tutor') || '';
+      if (module && (!tutor || /^\d+$/.test(tutor))) {
+        const params = new URLSearchParams({module});
+        if (tutor) params.set('tutor', tutor);
+        if (tutor && url.searchParams.get('invite') === '1') params.set('invite', '1');
+        return '/live?' + params;
+      }
       const code = roomCode(url.searchParams.get('room'));
       return code ? `/live?room=${encodeURIComponent(code)}` : '';
     } catch (_) {

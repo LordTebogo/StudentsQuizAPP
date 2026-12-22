@@ -8787,7 +8787,7 @@ def _live_guest_secret(code: str) -> str:
 
 def _live_classroom_info(db: Session, classroom) -> dict:
     tutor = db.query(Lecturer).filter(Lecturer.id == classroom.lecturer_id).first()
-    return {"room": classroom.room_code, "module_code": classroom.module_code,
+    return {"room": classroom.room_code, "session_code": classroom.module_code, "module_code": classroom.module_code,
             "module_name": _module_name(classroom.module_code), "tutor_id": classroom.lecturer_id,
             "tutor_name": tutor.full_name if tutor else "Tutor", "allow_guests": classroom.allow_guests,
             "active": _live_classroom_active(classroom)}
@@ -8796,13 +8796,45 @@ def _live_classroom_info(db: Session, classroom) -> dict:
 @app.post("/lecturer/live-classrooms")
 def create_live_classroom(payload: LiveClassroomCreate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
     code = _require_module_access(db, lecturer, payload.module_code)
-    classroom = LiveClassroom(room_code=secrets.token_hex(12).upper(), module_code=code,
-                              lecturer_id=lecturer.id, allow_guests=payload.allow_guests,
-                              created_at=datetime.now(timezone.utc).isoformat())
-    db.add(classroom)
+    # The public session code is the module code. Keep a separate transport room
+    # per tutor so simultaneous classes in the same module remain private.
+    classroom = db.query(LiveClassroom).filter(
+        LiveClassroom.module_code == code, LiveClassroom.lecturer_id == lecturer.id
+    ).order_by(LiveClassroom.id.desc()).first()
+    if classroom is None:
+        classroom = LiveClassroom(room_code=secrets.token_hex(12).upper(), module_code=code,
+                                  lecturer_id=lecturer.id, allow_guests=payload.allow_guests,
+                                  created_at=datetime.now(timezone.utc).isoformat())
+        db.add(classroom)
+    else:
+        classroom.allow_guests = payload.allow_guests
     db.commit()
     db.refresh(classroom)
     return _live_classroom_info(db, classroom)
+
+
+def _active_student_classrooms(db: Session, student: Student) -> list[dict]:
+    enrolled = _student_module_codes(student)
+    classrooms = db.query(LiveClassroom).join(Lecturer, Lecturer.id == LiveClassroom.lecturer_id).join(
+        LecturerModule, (LecturerModule.lecturer_id == LiveClassroom.lecturer_id) &
+        (LecturerModule.module_code == LiveClassroom.module_code)).filter(
+        LiveClassroom.module_code.in_(enrolled), Lecturer.active.is_(True), Lecturer.approved.is_(True)).all()
+    active = [_live_classroom_info(db, item) for item in classrooms if _live_classroom_active(item)]
+    return sorted(active, key=lambda item: (item["module_name"], item["tutor_name"]))
+
+
+@app.get("/student/live-classrooms")
+def all_student_live_classrooms(student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return {"sessions": _active_student_classrooms(db, student)}
+
+
+@app.get("/student/live-classrooms/{module_code}")
+def module_student_live_classrooms(module_code: str, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    code = _require_student_module(student, module_code)
+    active = _active_student_classrooms(db, student)
+    matches = [item for item in active if item["module_code"] == code]
+    selected = matches[0] if len(matches) == 1 else None
+    return {"selected": selected, "alternatives": [item for item in active if item is not selected]}
 
 
 @app.get("/student/live-classrooms/{module_code}/{tutor_id}")
@@ -8813,16 +8845,23 @@ def student_live_classrooms(module_code: str, tutor_id: int, student: Student = 
         Lecturer.active.is_(True), Lecturer.approved.is_(True)).first()
     if not assigned:
         raise HTTPException(status_code=404, detail="This tutor is not assigned to the module")
-    enrolled = _student_module_codes(student)
-    classrooms = db.query(LiveClassroom).join(Lecturer, Lecturer.id == LiveClassroom.lecturer_id).join(
-        LecturerModule, (LecturerModule.lecturer_id == LiveClassroom.lecturer_id) &
-        (LecturerModule.module_code == LiveClassroom.module_code)).filter(
-        LiveClassroom.module_code.in_(enrolled), Lecturer.active.is_(True), Lecturer.approved.is_(True)).all()
-    active = [_live_classroom_info(db, item) for item in classrooms if _live_classroom_active(item)]
+    active = _active_student_classrooms(db, student)
     selected = next((item for item in active if item["module_code"] == code and item["tutor_id"] == tutor_id), None)
     alternatives = [item for item in active if item is not selected]
     alternatives.sort(key=lambda item: (item["module_code"] != code, item["module_name"], item["tutor_name"]))
     return {"selected": selected, "alternatives": alternatives}
+
+
+@app.get("/live/classrooms/by-module/{module_code}/{tutor_id}")
+def live_classroom_module_invite(module_code: str, tutor_id: int, db: Session = Depends(get_db)):
+    code = module_code.strip().upper()
+    classroom = db.query(LiveClassroom).join(Lecturer, Lecturer.id == LiveClassroom.lecturer_id).filter(
+        LiveClassroom.module_code == code, LiveClassroom.lecturer_id == tutor_id,
+        Lecturer.active.is_(True), Lecturer.approved.is_(True)
+    ).order_by(LiveClassroom.id.desc()).first()
+    if not classroom:
+        raise HTTPException(status_code=404, detail="This classroom link was not found")
+    return _live_classroom_info(db, classroom)
 
 
 @app.get("/live/classrooms/{room_code}/invite")
