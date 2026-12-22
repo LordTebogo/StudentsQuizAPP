@@ -8763,6 +8763,17 @@ LIVE_SLIDE_MAX_BYTES = 25 * 1024 * 1024
 LIVE_SLIDE_MAX_PAGES = 100
 _live_presentations: dict[str, dict] = {}
 _live_slide_cache: dict[tuple[str, int], bytes] = {}
+_live_voice_notes: dict[str, dict[str, dict]] = {}
+LIVE_VOICE_MAX_BYTES = 768 * 1024
+LIVE_VOICE_ROOM_BYTES = 32 * 1024 * 1024
+LIVE_VOICE_TOTAL_BYTES = 128 * 1024 * 1024
+LIVE_VOICE_ROOM_NOTES = 150
+LIVE_VOICE_TOTAL_NOTES = 1500
+LIVE_VOICE_FORMATS = {
+    "audio/mp4": ("m4a", 4, b"ftyp"),
+    "audio/webm": ("webm", 0, b"\x1a\x45\xdf\xa3"),
+    "audio/ogg": ("ogg", 0, b"OggS"),
+}
 
 
 class LiveClassroomCreate(BaseModel):
@@ -8906,6 +8917,76 @@ def _authorize_live_participant(db: Session, classroom, role: str, token: str):
     else:
         raise HTTPException(status_code=403, detail="Sign in to join this classroom")
     return account.id, account.full_name, account.profile_image_url or ""
+
+
+def _require_live_voice_peer(request: Request, room_code: str, db: Session):
+    code = re.sub(r"[^A-Z0-9_-]", "", room_code.upper())[:32]
+    room = _live_rooms.get(code)
+    peer_id = request.headers.get("X-Live-Peer-Id", "")
+    peer = room.get(peer_id) if room else None
+    if not peer or not any(member["role"] == "lecturer" for member in room.values()):
+        raise HTTPException(status_code=403, detail="Join this live classroom to use voice notes")
+    token_header = {"lecturer": "X-Lecturer-Token", "student": "X-Student-Token", "guest": "X-Live-Guest-Token"}[peer["role"]]
+    account_id, _, avatar = _authorize_live_participant(db, _live_classroom(db, code), peer["role"], request.headers.get(token_header, ""))
+    if account_id != peer["account_id"]:
+        raise HTTPException(status_code=403, detail="Join this live classroom to use voice notes")
+    return code, room, peer_id, peer, avatar
+
+
+@app.post("/live/classrooms/{room_code}/voice-notes/{note_id}")
+async def send_live_voice_note(room_code: str, note_id: str, request: Request, db: Session = Depends(get_db)):
+    code, room, peer_id, peer, avatar = _require_live_voice_peer(request, room_code, db)
+    if not re.fullmatch(r"[0-9a-f]{32}", note_id):
+        raise HTTPException(status_code=400, detail="Invalid voice note identifier")
+    mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    audio_format = LIVE_VOICE_FORMATS.get(mime)
+    if not audio_format:
+        raise HTTPException(status_code=415, detail="This voice note format is not supported")
+    _, offset, signature = audio_format
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > LIVE_VOICE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="This voice note is too large. Record a shorter note.")
+        data.extend(chunk)
+    if data[offset:offset + len(signature)] != signature:
+        raise HTTPException(status_code=400, detail="The recording could not be read")
+    # The connection may have disappeared while the body was arriving.
+    if _live_rooms.get(code) is not room or room.get(peer_id) is not peer or not any(member["role"] == "lecturer" for member in room.values()):
+        raise HTTPException(status_code=409, detail="This classroom has ended or reconnected")
+
+    notes = _live_voice_notes.get(code, {})
+    sender = (peer["role"], peer["account_id"], peer_id if peer["role"] == "guest" else "")
+    previous = notes.get(note_id)
+    if previous:
+        if previous["sender"] != sender:
+            raise HTTPException(status_code=409, detail="That voice note identifier is already in use")
+        return JSONResponse(previous["event"], headers={"Cache-Control": "no-store"})
+    if len(notes) >= LIVE_VOICE_ROOM_NOTES or sum(len(note["bytes"]) for note in notes.values()) + len(data) > LIVE_VOICE_ROOM_BYTES:
+        raise HTTPException(status_code=429, detail="This classroom's temporary voice note space is full")
+    if sum(map(len, _live_voice_notes.values())) >= LIVE_VOICE_TOTAL_NOTES or sum(
+        len(note["bytes"]) for room_notes in _live_voice_notes.values() for note in room_notes.values()
+    ) + len(data) > LIVE_VOICE_TOTAL_BYTES:
+        raise HTTPException(status_code=503, detail="Voice notes are busy right now. Please try again shortly.")
+    event = {"type": "voice-note", "id": note_id, "name": peer["name"], "sender_id": peer_id, "avatar": avatar}
+    notes[note_id] = {"bytes": bytes(data), "mime": mime, "sender": sender, "event": event}
+    _live_voice_notes[code] = notes
+    await _live_broadcast(room, event, exclude=peer_id)
+    return JSONResponse(event, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/live/classrooms/{room_code}/voice-notes/{note_id}")
+async def read_live_voice_note(room_code: str, note_id: str, request: Request, download: bool = False, db: Session = Depends(get_db)):
+    code, _, _, peer, _ = _require_live_voice_peer(request, room_code, db)
+    if download and peer["role"] != "lecturer":
+        raise HTTPException(status_code=403, detail="Only the classroom tutor can download a voice note")
+    note = _live_voice_notes.get(code, {}).get(note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="This voice note is no longer available")
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if download:
+        extension, _, _ = LIVE_VOICE_FORMATS[note["mime"]]
+        headers["Content-Disposition"] = f'attachment; filename="voice-note-{note_id[:8]}.{extension}"'
+    return Response(note["bytes"], media_type=note["mime"], headers=headers)
 
 
 def _live_presentation_payload(deck: Optional[dict]) -> Optional[dict]:
@@ -9229,6 +9310,7 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
             "room": room_code,
             "participants": participants,
             "presentation": _live_presentation_payload(_live_presentations.get(room_code)),
+            "voiceNotes": [note["event"] for note in _live_voice_notes.get(room_code, {}).values()],
         })
         await _live_broadcast(room, {"type": "peer-joined", "id": peer_id, "name": display_name, "role": role}, exclude=peer_id)
 
@@ -9314,6 +9396,8 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
         room = _live_rooms.get(room_code)
         if joined and room:
             room.pop(peer_id, None)
+            if role == "lecturer" and not any(member["role"] == "lecturer" for member in room.values()):
+                _live_voice_notes.pop(room_code, None)
             deck = _live_presentations.get(room_code)
             if deck and deck.get("active") and deck.get("owner_peer_id") == peer_id:
                 deck["active"] = False
@@ -9327,6 +9411,7 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
                 room.clear()
             if not room:
                 _live_rooms.pop(room_code, None)
+                _live_voice_notes.pop(room_code, None)
                 deck = _live_presentations.pop(room_code, None)
                 if deck:
                     _clear_live_slide_cache(deck["deck_id"])
