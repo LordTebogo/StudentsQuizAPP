@@ -155,7 +155,7 @@ $('downloadNewBtn').addEventListener('click',()=>downloadScript(currentSubmissio
 document.addEventListener('DOMContentLoaded', () => {
   if(token)api('/student/me',{},true).then(enterApp).catch(()=>{sessionStorage.removeItem('studentToken');token=null;location.replace('/?role=learner')});
 }, {once:true});
-</script><script src="/static/module-live.js"></script><link rel="stylesheet" href="/static/module-live.css"><script src="/static/student-library.js?v=15"></script>
+</script><script src="/static/module-live.js"></script><link rel="stylesheet" href="/static/module-live.css"><script src="/static/student-library.js?v=16"></script>
 <script src="/static/student-dashboard.js?v=2"></script><footer class="site-footer arounus-footer" aria-label="Arounus footer">
   <div class="arounus-footer__grid">
     <div class="arounus-footer__about">

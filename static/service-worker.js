@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v113";
+const OFFLINE_VERSION = "v114";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -8,7 +8,7 @@ const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
 const APP_SHELL = [
   "/static/arounus-interface.css?v=1", "/static/arounus-interface.js?v=1",
   "/static/module-live.js", "/static/module-live.css", "/static/live-classroom-entry.js?v=2", "/static/live-invite.js?v=2",
-  "/static/student-library.js?v=15", "/static/tutor-workspace.js?v=3",
+  "/static/student-library.js?v=16", "/static/tutor-workspace.js?v=3",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",
   "/static/chat-ui.js?v=2", "/static/chat-ui.css?v=2", "/static/home-messaging.js?v=2",
@@ -20,7 +20,7 @@ const APP_SHELL = [
   "/students/lessons", "/lecturers/lessons", "/lecturers/guide", "/live",
   "/posts", "/community", "/src", "/market", "/admin", "/comrade",
   "/tools/pdf", "/tools/media", "/trust", "/premium", "/reset-password",
-  "/static/campus-home.css?v=6", "/static/campus-home.js?v=straight20261105", "/static/campus-browse.css?v=nearest20261105", "/static/campus-redirect.js?v=1",
+  "/static/campus-home.css?v=6", "/static/campus-home.js?v=straight20261105", "/static/campus-browse.css?v=nearest20261105", "/static/campus-redirect.js?v=2",
   "/static/media-compressor.js?v=2", "/static/admin-workspace.css?v=4", "/static/admin-workspace.js?v=3",
   "/static/document-organizer.js",
   "/static/site-footer.css?v=2", "/static/compact-entry.css?v=2",
@@ -107,7 +107,8 @@ async function accountCacheKey(request) {
 }
 
 async function cacheResponse(cacheName, key, response) {
-  if (!response || !response.ok || response.status === 206) return response;
+  // A redirected response must not be stored under the original page URL.
+  if (!response || !response.ok || response.redirected || response.status === 206) return response;
   const directive = response.headers.get("Cache-Control") || "";
   if (/no-store/i.test(directive)) return response;
   try {
@@ -116,6 +117,18 @@ async function cacheResponse(cacheName, key, response) {
     // A full device cache must never turn a successful online request into an error.
   }
   return response;
+}
+
+function isMarketNavigation(url) {
+  if (url.pathname === '/market') return true;
+  if (url.pathname !== '/' && url.pathname !== '/src') return false;
+  return !url.searchParams.has('role') && !url.searchParams.has('mode') && url.hash !== '#register';
+}
+
+function isCachedMarketPage(response) {
+  if (!response || !response.url || response.redirected) return false;
+  const url = new URL(response.url);
+  return url.origin === self.location.origin && isMarketNavigation(url);
 }
 
 async function networkFirst(request, cacheName, key = request) {
@@ -197,9 +210,18 @@ self.addEventListener("fetch", event => {
         const online = await fetch(request);
         return await cacheResponse(SHELL_CACHE, request, online);
       } catch (_) {
-        return (await caches.match(request, { ignoreSearch: true }))
-          || (await caches.match(url.pathname, { ignoreSearch: true }))
-          || (await caches.match("/"));
+        const candidates = [
+          await caches.match(request, { ignoreSearch: true }),
+          await caches.match(url.pathname, { ignoreSearch: true }),
+          await caches.match('/')
+        ];
+        if (isMarketNavigation(url)) {
+          return candidates.find(isCachedMarketPage) || new Response(
+            '<!doctype html><html lang="en"><title>Market offline</title><p>The market is unavailable offline. <a href="/market">Try again</a>.</p></html>',
+            {status: 503, headers: {'Content-Type': 'text/html; charset=utf-8'}}
+          );
+        }
+        return candidates.find(Boolean) || new Response('Page unavailable offline.', {status: 503});
       }
     })());
     return;

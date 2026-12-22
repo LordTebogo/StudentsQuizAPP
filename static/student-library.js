@@ -316,7 +316,7 @@
     if (searchCard) byId('moduleCard').before(searchCard);
     const nav = app.querySelector('header.top nav');
     nav.replaceChildren();
-    const market = document.createElement('a'); market.href = '/'; market.className = 'student-icon-link'; market.textContent = '⌂'; market.setAttribute('aria-label', 'Market'); market.title = 'Market'; nav.append(market);
+    const market = document.createElement('a'); market.href = '/market'; market.className = 'student-icon-link'; market.textContent = '⌂'; market.setAttribute('aria-label', 'Market'); market.title = 'Market'; nav.append(market);
     const messages = document.createElement('a'); messages.href = '/students/messages'; messages.className = 'student-icon-link'; messages.innerHTML = '✉ <span id="studentUnreadBadge" class="student-unread hidden">0</span>'; messages.setAttribute('aria-label', 'Messages'); nav.append(messages);
     const editProfile = () => {byId('studentProfileCard').classList.remove('hidden'); byId('studentProfileCard').scrollIntoView({behavior:'smooth'});};
     window.ArounusProfileMenu?.mount({role:'student',nav,onEdit:editProfile,onSignOut:()=>window.ArounusProfileMenu.signOut('student')});
