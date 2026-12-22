@@ -124,34 +124,255 @@
 .slide-deck-stage:fullscreen .slide-deck-viewport{background:#030914}
 </style>
 <style>
-.attendee-panel{display:contents}
-.attendee-panel-head{display:none}
-#callArea #toggleAttendees{display:none!important}
-#callArea.slides-active #toggleAttendees{display:grid!important}
-#callArea.slides-active .attendee-panel{position:fixed;top:82px;right:18px;bottom:86px;z-index:1040;display:grid;grid-template-rows:auto minmax(0,1fr);width:338px;overflow:hidden;border:1px solid rgba(131,225,189,.25);border-radius:20px;background:#102039;box-shadow:0 24px 70px rgba(0,7,18,.55);opacity:0;visibility:hidden;transform:translateX(calc(100% + 40px));transition:opacity .2s ease,transform .2s ease,visibility .2s}
-#callArea.slides-active .attendee-panel.is-open{opacity:1;visibility:visible;transform:none}
-#callArea.slides-active .attendee-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-bottom:1px solid rgba(131,225,189,.18)}
-.attendee-panel-head h2{margin:0;font-size:1rem}.attendee-panel-head h2 span{margin-left:5px;color:var(--text-muted);font-size:.72rem;font-weight:500}
-.attendee-panel-close{display:grid;place-items:center;width:38px;height:38px;padding:0;border:1px solid rgba(131,225,189,.25);border-radius:50%;background:#183542;color:#f7fbff;font-size:1.3rem;cursor:pointer}
-#callArea.slides-active.attendees-open .attendee-panel .video-grid{display:block!important;width:100%!important;height:100%!important;margin:0!important;padding:10px;overflow-y:auto!important;align-content:start!important}
-#callArea.slides-active .attendee-panel .equal-participant-grid{height:auto;grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-template-rows:none!important;grid-auto-rows:112px;align-content:start;gap:8px}
-#callArea.slides-active .attendee-panel .focus-stage-layout,#callArea.slides-active .attendee-panel .screen-share{display:none!important}
-#callArea.slides-active .attendee-panel .video-tile{width:100%!important;height:112px!important;min-height:0!important;border-radius:12px!important}
-#callArea.slides-active .attendee-panel .video-label{right:6px;bottom:6px;left:6px!important;padding:4px 6px!important;overflow:hidden;font-size:.62rem!important;text-overflow:ellipsis;white-space:nowrap}
+/* Live room surfaces are scoped to the call so the lobby keeps its own theme. */
+html:has(#callArea:not(.hidden)), body:has(#callArea:not(.hidden)) { overflow: hidden; }
+body #callArea:not(.hidden), body.nucleocampus-ui #callArea:not(.hidden) {
+  --meeting-text: #f8f7ff;
+  --meeting-muted: #c6c9e4;
+  --meeting-line: #a9a9f640;
+  --meeting-roster-width: clamp(340px, 31vw, 430px);
+  background: radial-gradient(ellipse at 12% 0%, #392865 0%, transparent 46%),
+              radial-gradient(ellipse at 100% 88%, #173c5a 0%, transparent 42%), #10152a;
+  color: var(--meeting-text);
+  color-scheme: dark;
+}
+#callArea .live-head, body.nucleocampus-ui #callArea .live-head {
+  align-items: center;
+  min-height: 70px;
+  padding: 10px clamp(12px, 2vw, 22px);
+  border: 1px solid var(--meeting-line);
+  border-radius: 20px;
+  background: linear-gradient(110deg, #2b2453, #202a49 66%, #173954);
+}
+#callArea #roomHeading {
+  margin: 4px 0 0;
+  color: var(--meeting-text) !important;
+  font-size: clamp(1.25rem, 2.2vw, 2rem);
+  font-weight: 780;
+  line-height: 1.12;
+}
+#callArea .live-head .kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #a4f4d0;
+  font-size: .81rem;
+  letter-spacing: .025em;
+}
+#callArea .live-head .kicker::before {
+  content: '';
+  flex: 0 0 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #77edbd;
+  box-shadow: 0 0 0 4px #77edbd29;
+}
+#callArea #callStatus {
+  top: 37px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: #131a34ba;
+  color: #e3e7ff;
+  font-size: .84rem;
+}
+#callArea .room-badge, #callArea #copyInvite {
+  border-color: #b9b7ff66 !important;
+  background: #141a3699 !important;
+  color: #e8e4ff !important;
+}
+#callArea #copyInvite { min-height: 42px; padding-inline: 15px; font-size: .83rem !important; }
+#callArea .video-grid { width: min(100%, 1480px); height: calc(100% - 82px); margin-top: 12px; }
+#callArea .video-tile:not(.screen-share) { border-color: var(--meeting-line); background: #1a2440; }
+#callArea .participant-avatar {
+  container-type: size;
+  background: radial-gradient(ellipse at 28% 22%, #544383, transparent 54%),
+              radial-gradient(ellipse at 83% 94%, #194f68, transparent 60%), #242746;
+}
+#callArea .participant-avatar :is(img, span) {
+  border: 2px solid #c6beff9e;
+  box-shadow: 0 0 0 5px #a49aee26, 0 14px 30px #0e112a85;
+}
+#callArea .participant-avatar span { background: #6252a0; color: #fff; font-size: clamp(1.18rem, 15cqh, 3rem); }
+#callArea .video-label { border-color: #c8cdff47; background: #121a32e8; color: var(--meeting-text); }
+#callArea .equal-participant-grid > .video-tile:only-child:not(.camera-on,.screen-share) .video-label {
+  top: min(calc(50% + 94px), calc(100% - 44px));
+  bottom: auto;
+  left: 50%;
+  max-width: calc(100% - 24px);
+  transform: translateX(-50%);
+  text-align: center;
+}
+#callArea .equal-participant-grid {
+  grid-template-rows: repeat(var(--gallery-rows, 1), minmax(clamp(92px, 18vh, 156px), 1fr));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #8b86c6 #171d37;
+}
+#callArea .call-controls, body.nucleocampus-ui #callArea .call-controls {
+  border-color: var(--meeting-line);
+  background: #242847f5;
+}
+#callArea .control-button { background: #353e67 !important; color: var(--meeting-text) !important; }
+#callArea .control-button:hover, #callArea .control-button:focus-visible { background: #4b5485 !important; }
+#callArea .control-button.is-active { background: #c0b2ff !important; color: #242048 !important; }
+#callArea .control-button.is-off { background: #4d324c !important; color: #ffdbe8 !important; }
+#callArea #leaveCall { background: #cf285a !important; color: #fff !important; }
+#callArea #leaveCall:hover { background: #a71947 !important; }
+#callArea :is(button, .attendee-row):focus-visible { outline: 3px solid #aeeaf9; outline-offset: 3px; }
+
+#callArea #toggleAttendees {
+  display: flex !important;
+  align-items: center;
+  width: auto;
+  min-width: 48px;
+  gap: 4px;
+  padding: 2px 13px 2px 4px !important;
+  border-radius: 999px !important;
+}
+#callArea #toggleAttendees .control-label {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  font-size: .83rem;
+}
+#callArea .attendee-panel {
+  position: fixed;
+  inset: 100px clamp(16px, 2vw, 34px) 86px auto;
+  z-index: 1040;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: var(--meeting-roster-width);
+  overflow: hidden;
+  border: 1px solid var(--meeting-line);
+  border-radius: 22px;
+  background: #202642;
+  box-shadow: 0 24px 64px #0a0e24a6;
+  color: var(--meeting-text);
+}
+#callArea .attendee-panel[hidden], #callArea .attendee-more[hidden] { display: none !important; }
+#callArea.presentation-fullscreen .attendee-panel { z-index: 1060; }
+.attendee-panel-head, .attendee-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px;
+  background: #2a3153;
+}
+.attendee-panel-head { border-bottom: 1px solid var(--meeting-line); }
+.attendee-panel-foot { border-top: 1px solid var(--meeting-line); }
+#callArea .attendee-panel-head h2 { margin: 0; color: var(--meeting-text); font-size: 1.45rem; }
+.attendee-panel-head p, .attendee-panel-foot p { margin: 0; color: var(--meeting-muted); font-size: .87rem; }
+.attendee-panel-head p { margin-top: 3px; }
+.attendee-list {
+  min-height: 0;
+  padding: 14px;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #9993ce #202642;
+  scrollbar-gutter: stable;
+  list-style: none;
+}
+.attendee-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+  padding: 10px 12px;
+  border: 1px solid #bec3fc28;
+  border-radius: 14px;
+  background: #2b3356;
+}
+.attendee-row + .attendee-row { margin-top: 10px; }
+.attendee-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  border: 1px solid #cdc6ff85;
+  border-radius: 50%;
+  background: #615398;
+  color: #fff;
+  font-weight: 750;
+}
+.attendee-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.attendee-avatar img[hidden] { display: none; }
+.attendee-name { display: block; color: var(--meeting-text); font-size: 1rem; line-height: 1.3; overflow-wrap: anywhere; }
+.attendee-details { display: block; margin-top: 4px; color: var(--meeting-muted); font-size: .86rem; }
+.attendee-panel :is(.attendee-panel-close, .attendee-more, .attendee-mute) {
+  min-height: 42px;
+  min-width: 42px;
+  padding: 6px 11px;
+  border: 1px solid var(--meeting-line);
+  border-radius: 10px;
+  background: #414a75;
+  color: var(--meeting-text);
+  font: inherit;
+  font-size: .86rem;
+  font-weight: 720;
+  cursor: pointer;
+}
+.attendee-panel .attendee-panel-close { padding: 0; font-size: 1.35rem; }
+.attendee-panel .attendee-more { background: #c7baff; color: #201b42; white-space: nowrap; }
+.attendee-panel .attendee-mute:disabled { background: transparent; color: var(--meeting-muted); cursor: default; }
+
 #callArea.slides-active.slide-presenter:not(.side-panel-open) .slide-deck-stage{right:24px}
 #callArea.slides-active.side-panel-open .slide-deck-stage{right:374px}
 #callArea.slides-active .chat-board{top:82px;right:18px;bottom:86px;width:338px}
 #callArea.slides-active.slide-presenter .chat-board:not(.is-open){opacity:0;visibility:hidden;transform:translateX(calc(100% + 40px))}
 #callArea.slides-active.slide-presenter .chat-board.is-open{opacity:1;visibility:visible;transform:none}
 #callArea.slides-active.slide-presenter .chat-close{display:grid}
-@media(max-width:900px){
+@media (min-width: 901px) {
+  #callArea.slides-active :is(.slide-deck-stage,.chat-board) { top: 100px; }
+  #callArea.attendees-open:not(.slides-active,.presentation-fullscreen) .classroom > div {
+    width: calc(100% - var(--meeting-roster-width) - 16px);
+  }
+  #callArea.slides-active.attendees-open .slide-deck-stage {
+    right: calc(var(--meeting-roster-width) + clamp(16px, 2vw, 34px) + 16px);
+  }
+}
+@media (max-width: 900px) {
   #callArea.slides-active.side-panel-open .slide-deck-stage{right:24px}
   #callArea.slides-active .chat-board{top:10px;right:10px;bottom:10px;width:calc(100vw - 20px)}
-  #callArea.slides-active .attendee-panel{top:10px;right:10px;bottom:10px;width:calc(100vw - 20px);border-radius:18px}
-  #callArea.slides-active .attendee-panel .equal-participant-grid{grid-auto-rows:clamp(120px,28vw,170px)}
-  #callArea.slides-active .attendee-panel .video-tile{height:clamp(120px,28vw,170px)!important}
+  #callArea .attendee-panel { inset: 18px 12px calc(62px + env(safe-area-inset-bottom)) auto; width: min(430px, calc(100% - 24px)); }
+  #callArea #callStatus { display: none; }
 }
-@media(max-width:560px){#callArea.slides-active .attendee-panel .equal-participant-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+@media (max-width: 760px) {
+  #callArea .live-head, body.nucleocampus-ui #callArea .live-head { min-height: 64px; flex-direction: row; }
+  #callArea #roomHeading { font-size: 1.17rem; }
+  #callArea .meeting-utility-controls { top: 87px; }
+  #callArea .video-grid { height: calc(100% - 67px); margin-top: 8px; }
+  #callArea .equal-participant-grid:has(> .video-tile:nth-child(2)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: none;
+    grid-auto-rows: minmax(clamp(104px, 30vw, 166px), 1fr);
+  }
+}
+@media (max-width: 400px) {
+  #callArea .live-head > div:last-child { max-width: 130px; gap: 4px; }
+  #callArea .live-head .room-badge { padding: 5px 7px; font-size: .64rem; }
+  #callArea:not(.slides-active) .meeting-utility-controls { top: 107px; }
+  #callArea .attendee-panel { inset-inline: 8px; width: auto; }
+  .attendee-list { padding: 10px; }
+  .attendee-panel-head, .attendee-panel-foot { padding-inline: 12px; }
+}
+@media (max-width: 455px) {
+  #callArea .call-controls {
+    display: grid !important;
+    grid-template-columns: repeat(5, 44px);
+    gap: 5px;
+    padding: 7px;
+    border-radius: 22px !important;
+  }
+  #callArea .video-grid { height: calc(100% - 114px); }
+  #callArea.slides-active .slide-deck-stage, body.nucleocampus-ui #callArea.slides-active .slide-deck-stage,
+  #callArea .attendee-panel { bottom: calc(128px + env(safe-area-inset-bottom)); }
+}
 </style>
 <script src="/static/experience.js?v=17"></script><script>
 const $=id=>document.getElementById(id),studentToken=sessionStorage.getItem('studentToken')||'',lecturerToken=sessionStorage.getItem('lecturerToken')||'',guestSession=(()=>{try{return JSON.parse(sessionStorage.getItem('liveGuestSession')||'null')}catch(_){return null}})(),inviteRoom=NucleoLiveInvite.roomCode(new URLSearchParams(location.search).get('room')),role=NucleoLiveInvite.accountRole(sessionStorage.getItem('activeRole'),lecturerToken,studentToken,Boolean(inviteRoom&&guestSession?.room===inviteRoom)),authToken=role==='guest'?guestSession.token:role==='lecturer'?lecturerToken:studentToken;let room=null,roomCode='',cameraRequested=false,mobileScreenPublications=[],androidScreenSharing=false,sessionRecorder=null,recordingCapture=null,recordingMicCapture=null,recordingChunks=[],recordingAudioContext=null,recordingDestination=null,recordingStopPromise=null,resolveRecordingStop=null,recordingDownloadUrl=null,recordingNeedsConfirmation=false,reactionSocket=null,reactionSocketRetry=null,meetingAudioContext=null,localHandRaised=false,meetingSoundsEnabled=localStorage.getItem('nucleoMeetingSounds')!=='off',activePresentation=null,slideUploadBusy=false;const recordingAudioTracks=new Map();let {Room,RoomEvent,Track}=window.LivekitClient||{};
@@ -257,32 +478,123 @@ function connectReactionSocket(){
 function showReaction(name,code,isLocal){const reaction=CLASS_REACTIONS[code],sky=$('reactionSky'),activity=$('reactionActivity');if(!reaction||!sky||!activity)return;const safeName=String(name||'A classmate').slice(0,60),floater=document.createElement('div'),emoji=document.createElement('span'),label=document.createElement('small');floater.className='floating-reaction';floater.dataset.reactionSender=safeName;floater.style.setProperty('--reaction-x',`${8+Math.random()*76}%`);floater.style.setProperty('--reaction-drift',`${Math.round(Math.random()*100-50)}px`);floater.style.setProperty('--reaction-rotate',`${Math.round(Math.random()*24-12)}deg`);floater.style.setProperty('--reaction-duration',`${3.8+Math.random()*1.2}s`);emoji.textContent=reaction.emoji;label.textContent=safeName;floater.append(emoji,label);while(sky.children.length>=24)sky.firstElementChild?.remove();sky.appendChild(floater);floater.addEventListener('animationend',()=>floater.remove(),{once:true});activity.textContent=`${isLocal?'You':safeName} reacted ${reaction.emoji} ${reaction.label}`;activity.classList.remove('is-visible');void activity.offsetWidth;activity.classList.add('is-visible');clearTimeout(reactionActivityTimer);reactionActivityTimer=setTimeout(()=>{activity.textContent='Choose a reaction';activity.classList.remove('is-visible')},4200)}
 function meetingButton(id,label,icon){const button=document.createElement('button');button.id=id;button.type='button';button.className='btn secondary control-button meeting-icon-button';button.title=label;button.setAttribute('aria-label',label);button.setAttribute('aria-pressed','false');button.innerHTML=`<span class="control-icon" aria-hidden="true">${icon}</span><span class="control-label">${label}</span>`;return button}
 let unreadChatCount=0;
-let setClassChatOpen=()=>{},setAttendeesOpen=()=>{};
-function setupAttendeesPanel(){
-  const grid=$('videoGrid'),panel=document.createElement('section'),heading=document.createElement('div');
-  panel.id='attendeePanel';
-  panel.className='attendee-panel';
-  panel.setAttribute('aria-label','Meeting attendees');
-  heading.className='attendee-panel-head';
-  heading.innerHTML='<h2>Attendees <span id="attendeePanelCount"></span></h2><button type="button" class="attendee-panel-close" aria-label="Close attendees">×</button>';
+let setClassChatOpen=()=>{},setAttendeesOpen=()=>{},refreshAttendees=()=>{};
+function setupAttendeesPanel() {
+  const call = $('callArea'), grid = $('videoGrid');
+  const panel = document.createElement('section');
+  panel.id = 'attendeePanel';
+  panel.className = 'attendee-panel';
+  panel.hidden = true;
+  panel.setAttribute('aria-labelledby', 'attendeeHeading');
+  panel.innerHTML = `
+    <header class="attendee-panel-head">
+      <div><h2 id="attendeeHeading">Attendees</h2><p id="attendeePanelCount"></p></div>
+      <button type="button" class="attendee-panel-close" aria-label="Close attendees">×</button>
+    </header>
+    <ul class="attendee-list" id="attendeeList" role="list" aria-labelledby="attendeeHeading" tabindex="0"></ul>
+    <footer class="attendee-panel-foot">
+      <p id="attendeeProgress" role="status"></p>
+      <button class="attendee-more" type="button" aria-controls="attendeeList">Show more</button>
+    </footer>`;
   grid.before(panel);
-  panel.append(heading,grid);
-  const button=meetingButton('toggleAttendees','View attendees','<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2ZM16 6a3 3 0 0 1 0 6M18 16a5 5 0 0 1 3 4"/></svg>');
-  document.querySelector('.meeting-utility-controls')?.insertBefore(button,$('toggleClassChat'));
-  setAttendeesOpen=open=>{
-    if(open)setClassChatOpen(false);
-    panel.classList.toggle('is-open',open);
-    $('callArea').classList.toggle('attendees-open',open);
-    $('callArea').classList.toggle('side-panel-open',open||$('callArea').classList.contains('chat-open'));
-    button.classList.toggle('is-active',open);
-    button.setAttribute('aria-pressed',String(open));
-    button.setAttribute('aria-label',open?'Hide attendees':'View attendees');
-    $('attendeePanelCount').textContent=`${$('participantCount').textContent} in room`;
-    if(open)refreshStage();
+  const list = $('attendeeList'), more = panel.querySelector('.attendee-more');
+  const close = panel.querySelector('.attendee-panel-close');
+  const button = meetingButton('toggleAttendees','Attendees','<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2ZM16 6a3 3 0 0 1 0 6M18 16a5 5 0 0 1 3 4"/></svg>');
+  button.setAttribute('aria-controls', panel.id);
+  button.setAttribute('aria-expanded', 'false');
+  button.removeAttribute('aria-pressed');
+  document.querySelector('.meeting-utility-controls').insertBefore(button, $('toggleClassChat'));
+
+  const pageSize = 24;
+  let limit = pageSize;
+  const muteControls = new Map();
+  const syncMute = source => {
+    const control = muteControls.get(source);
+    if (!control) return;
+    control.disabled = source.disabled;
+    control.textContent = source.dataset.mutePending === 'true' ? 'Muting…' : source.disabled ? 'Mic off' : 'Mute';
+    control.title = source.title;
+    control.setAttribute('aria-label', source.title);
   };
-  button.onclick=()=>setAttendeesOpen(!panel.classList.contains('is-open'));
-  heading.querySelector('button').onclick=()=>setAttendeesOpen(false);
-  document.addEventListener('keydown',event=>{if(event.key==='Escape')setAttendeesOpen(false)});
+  const muteObserver = new MutationObserver(changes => {
+    for (const change of changes) syncMute(change.target);
+  });
+
+  function attendeeRow(participant) {
+    const local = participant === room.localParticipant;
+    const name = participant.name?.trim() || (local ? 'You' : 'Participant');
+    const participantType = participant.attributes?.role || (local ? role : 'student');
+    const row = document.createElement('li');
+    row.className = 'attendee-row';
+    row.tabIndex = -1;
+    row.innerHTML = '<div class="attendee-avatar" aria-hidden="true"><span></span><img alt="" loading="lazy" hidden></div><div><strong class="attendee-name"></strong><span class="attendee-details"></span></div>';
+    row.querySelector('.attendee-name').textContent = name;
+    row.querySelector('.attendee-details').textContent =
+      (participantType === 'lecturer' ? 'Tutor' : participantType === 'guest' ? 'Guest' : 'Learner') + (local ? ' · You' : '');
+    row.querySelector('.attendee-avatar span').textContent = name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
+    const url = avatarUrl(local ? localAvatarUrl || participant.attributes?.avatar_url : participant.attributes?.avatar_url);
+    if (url) {
+      const image = row.querySelector('img');
+      image.onerror = () => { image.hidden = true; };
+      image.src = url;
+      image.hidden = false;
+    }
+    const tileMute = $('participant-' + safeId(participant.identity || 'local'))?.querySelector('.moderation-mute');
+    if (tileMute) {
+      const control = document.createElement('button');
+      control.type = 'button';
+      control.className = 'attendee-mute';
+      control.onclick = () => tileMute.click();
+      row.appendChild(control);
+      muteControls.set(tileMute, control);
+      syncMute(tileMute);
+    }
+    return row;
+  }
+
+  refreshAttendees = () => {
+    if (panel.hidden || !room) return;
+    const remote = [...room.remoteParticipants.values()].filter(participant => participant.attributes?.role !== 'screen');
+    remote.sort((a, b) => Number(b.attributes?.role === 'lecturer') - Number(a.attributes?.role === 'lecturer') ||
+      (a.name || '').localeCompare(b.name || '', undefined, {numeric: true}));
+    const people = [room.localParticipant, ...remote];
+    const shown = Math.min(limit, people.length), remaining = people.length - shown;
+    const savedScroll = list.scrollTop;
+    const focusedMute = [...muteControls].find(([, control]) => control === document.activeElement)?.[0];
+    muteControls.clear();
+    list.replaceChildren(...people.slice(0, shown).map(attendeeRow));
+    list.scrollTop = savedScroll;
+    muteControls.get(focusedMute)?.focus({preventScroll: true});
+    $('attendeePanelCount').textContent = `${people.length} in class`;
+    $('attendeeProgress').textContent = remaining ? `Showing ${shown} of ${people.length}` : `Showing all ${people.length}`;
+    more.hidden = remaining === 0;
+    more.textContent = `Show ${Math.min(remaining, pageSize)} more`;
+  };
+  more.onclick = () => {
+    const next = list.children.length;
+    limit += pageSize;
+    refreshAttendees();
+    list.children[next]?.focus();
+  };
+  setAttendeesOpen = open => {
+    if (open) setClassChatOpen(false);
+    panel.hidden = !open;
+    call.classList.toggle('attendees-open', open);
+    call.classList.toggle('side-panel-open', open || call.classList.contains('chat-open'));
+    button.classList.toggle('is-active', open);
+    button.setAttribute('aria-expanded', String(open));
+    if (open) {
+      refreshAttendees();
+      muteObserver.observe(grid, {subtree: true, attributeFilter: ['disabled', 'title', 'data-mute-pending']});
+      close.focus();
+    } else {
+      muteObserver.disconnect();
+    }
+  };
+  const dismiss = () => { setAttendeesOpen(false); button.focus(); };
+  button.onclick = () => { if (panel.hidden) setAttendeesOpen(true); else dismiss(); };
+  close.onclick = dismiss;
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && !panel.hidden) dismiss(); });
 }
 function setupMeetingLayout(){const controls=document.querySelector('#callArea .call-controls'),reactionPanel=document.querySelector('#callArea .reaction-panel'),activity=$('reactionActivity'),chat=document.querySelector('#callArea .chat-board'),settings=document.querySelector('#callArea .media-settings');activity.className='meeting-reaction-toast';reactionPanel.after(activity);for(const [id,title] of [['toggleMic','Microphone'],['toggleCamera','Camera'],['shareScreen','Share screen'],['recordSession','Record screen'],['leaveCall','Leave call']])if($(id)){$(id).title=title;$(id).setAttribute('aria-label',title)}const reactButton=meetingButton('toggleReactions','Reactions','<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 10h.01M15.5 10h.01M8 14c1 2 3 3 4 3s3-1 4-3"/></svg>'),settingsButton=meetingButton('toggleMeetingSettings','Device settings','<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21H9.6v-.09A1.7 1.7 0 0 0 8.5 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3V9.6h.09A1.7 1.7 0 0 0 4.6 8.5a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3h4v.09A1.7 1.7 0 0 0 15.5 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.12.38.33.73.6 1 .3.28.68.42 1.1.4h.09v4h-.09a1.7 1.7 0 0 0-1.7.6Z"/></svg>');$('leaveCall').before(reactButton,settingsButton);const utility=document.createElement('div'),chatButton=meetingButton('toggleClassChat','Open class chat','<svg viewBox="0 0 24 24"><path d="M20 15a3 3 0 0 1-3 3H9l-5 3v-3a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3Z"/><path d="M7 9h8M7 13h5"/></svg>'),badge=document.createElement('span');utility.className='meeting-utility-controls';badge.id='chatUnread';badge.className='chat-unread';badge.setAttribute('aria-hidden','true');chatButton.appendChild(badge);utility.appendChild(chatButton);document.body.appendChild(utility);const close=document.createElement('button');close.type='button';close.className='chat-close';close.title='Close chat';close.setAttribute('aria-label','Close class chat');close.textContent='×';chat.querySelector('h2').appendChild(close);const closePopovers=except=>{if(except!=='reactions'){reactionPanel.classList.remove('is-open');reactButton.classList.remove('is-active');reactButton.setAttribute('aria-pressed','false')}if(except!=='settings'){settings.classList.remove('is-open');settingsButton.classList.remove('is-active');settingsButton.setAttribute('aria-pressed','false')}};reactButton.onclick=()=>{const open=!reactionPanel.classList.contains('is-open');closePopovers(open?'reactions':'');reactionPanel.classList.toggle('is-open',open);reactButton.classList.toggle('is-active',open);reactButton.setAttribute('aria-pressed',String(open))};settingsButton.onclick=()=>{const open=!settings.classList.contains('is-open');closePopovers(open?'settings':'');settings.classList.toggle('is-open',open);settingsButton.classList.toggle('is-active',open);settingsButton.setAttribute('aria-pressed',String(open))};const setChatOpen=open=>{if(open)setAttendeesOpen(false);chat.classList.toggle('is-open',open);$('callArea').classList.toggle('chat-open',open);$('callArea').classList.toggle('side-panel-open',open||$('callArea').classList.contains('attendees-open'));chatButton.classList.toggle('is-active',open);chatButton.setAttribute('aria-pressed',String(open));chatButton.setAttribute('aria-label',open?'Close class chat':'Open class chat');if(open){unreadChatCount=0;updateChatBadge();setTimeout(()=>$('chatInput')?.focus(),180)}};setClassChatOpen=setChatOpen;chatButton.onclick=()=>setChatOpen(!chat.classList.contains('is-open'));close.onclick=()=>setChatOpen(false);document.addEventListener('keydown',event=>{if(event.key==='Escape'){setChatOpen(false);closePopovers('')}});const quality=$('recordingQuality');if(quality){const wrapper=document.createElement('label'),caption=document.createElement('span');wrapper.className='recording-setting';caption.textContent='Recording quality';wrapper.append(caption,quality);settings.appendChild(wrapper)}}
 function updateChatBadge(){const badge=$('chatUnread');if(!badge)return;badge.textContent=unreadChatCount>9?'9+':String(unreadChatCount);badge.classList.toggle('has-unread',unreadChatCount>0);$('toggleClassChat')?.setAttribute('title',unreadChatCount?`Class chat · ${unreadChatCount} unread`:'Open class chat')}
@@ -385,7 +697,7 @@ function setupSlideZoom(){
 let selfPeerId='';
 function isLocalSlidePresenter(){return Boolean(activePresentation&&selfPeerId&&activePresentation.presenter_id===selfPeerId)}
 function syncPresentationUi(){const presenting=Boolean(activePresentation),owner=isLocalSlidePresenter(),presentButton=$('presentSlides');for(const id of ['previousSlide','nextSlide','stopSlides'])if($(id))$(id).hidden=!owner;if($('slideAudienceNote')){$('slideAudienceNote').hidden=owner;$('slideAudienceNote').textContent=presenting?`${activePresentation.presenter_name||'The presenter'} controls the slides`:'Anyone may present'}if(presentButton){presentButton.disabled=!selfPeerId||presenting||slideUploadBusy;presentButton.classList.toggle('is-active',owner);presentButton.title=presenting?(owner?'You are presenting':`${activePresentation.presenter_name||'Another participant'} is presenting`):'Present slides';presentButton.setAttribute('aria-label',presentButton.title)}$('callArea')?.classList.toggle('slide-presenter',owner)}
-function renderPresentation(state){const deckId=String(state?.deck_id||''),pageCount=Number(state?.page_count),page=Number(state?.page),presenterId=String(state?.presenter_id||''),presenterName=String(state?.presenter_name||'Presenter').slice(0,100);if(!/^[A-Za-z0-9_-]{16,64}$/.test(deckId)||!Number.isInteger(pageCount)||pageCount<1||pageCount>100||!Number.isInteger(page)||page<1||page>pageCount||!/^[A-Za-z0-9_-]{6,64}$/.test(presenterId))return;activePresentation={deck_id:deckId,title:String(state.title||'Class presentation').slice(0,120),page_count:pageCount,page,presenter_id:presenterId,presenter_name:presenterName};$('callArea').classList.add('slides-active');$('slideDeckStage').hidden=false;refreshStage();$('slideDeckTitle').textContent=activePresentation.title;$('slideDeckMeta').textContent=`${pageCount} slide${pageCount===1?'':'s'} · ${presenterName}`;$('slidePageIndicator').textContent=`Slide ${page} of ${pageCount}`;$('previousSlide').disabled=page<=1;$('nextSlide').disabled=page>=pageCount;syncPresentationUi();const image=$('slideDeckImage'),source=`/live/slides/${encodeURIComponent(deckId)}/${page}`;if(!image.src.endsWith(source)){$('slideDeckLoading').hidden=false;image.alt=`${activePresentation.title}, slide ${page} of ${pageCount}`;image.src=source}if(page<pageCount){const preload=new Image();preload.src=`/live/slides/${encodeURIComponent(deckId)}/${page+1}`}if(isLocalSlidePresenter()&&matchMedia('(min-width:901px)').matches){const chat=document.querySelector('#callArea .chat-board');chat?.classList.add('is-open');$('toggleClassChat')?.classList.add('is-active');unreadChatCount=0;updateChatBadge()}}
+function renderPresentation(state){const deckId=String(state?.deck_id||''),pageCount=Number(state?.page_count),page=Number(state?.page),presenterId=String(state?.presenter_id||''),presenterName=String(state?.presenter_name||'Presenter').slice(0,100);if(!/^[A-Za-z0-9_-]{16,64}$/.test(deckId)||!Number.isInteger(pageCount)||pageCount<1||pageCount>100||!Number.isInteger(page)||page<1||page>pageCount||!/^[A-Za-z0-9_-]{6,64}$/.test(presenterId))return;activePresentation={deck_id:deckId,title:String(state.title||'Class presentation').slice(0,120),page_count:pageCount,page,presenter_id:presenterId,presenter_name:presenterName};$('callArea').classList.add('slides-active');$('slideDeckStage').hidden=false;refreshStage();$('slideDeckTitle').textContent=activePresentation.title;$('slideDeckMeta').textContent=`${pageCount} slide${pageCount===1?'':'s'} · ${presenterName}`;$('slidePageIndicator').textContent=`Slide ${page} of ${pageCount}`;$('previousSlide').disabled=page<=1;$('nextSlide').disabled=page>=pageCount;syncPresentationUi();const image=$('slideDeckImage'),source=`/live/slides/${encodeURIComponent(deckId)}/${page}`;if(!image.src.endsWith(source)){$('slideDeckLoading').hidden=false;image.alt=`${activePresentation.title}, slide ${page} of ${pageCount}`;image.src=source}if(page<pageCount){const preload=new Image();preload.src=`/live/slides/${encodeURIComponent(deckId)}/${page+1}`}if(isLocalSlidePresenter()&&matchMedia('(min-width:901px)').matches&&!$('callArea').classList.contains('attendees-open')){const chat=document.querySelector('#callArea .chat-board');chat?.classList.add('is-open');$('toggleClassChat')?.classList.add('is-active');unreadChatCount=0;updateChatBadge()}}
 function hidePresentation(){const stage=$('slideDeckStage');setAttendeesOpen(false);activePresentation=null;$('callArea').classList.remove('slides-active','slide-presenter');stage.hidden=true;$('slideDeckImage').removeAttribute('src');refreshStage();if(document.fullscreenElement===stage)document.exitFullscreen().catch(()=>{});syncPresentationUi()}
 async function publishPresentationEvent(event){if(reactionSocket?.readyState===WebSocket.OPEN)reactionSocket.send(JSON.stringify(event))}
 function changePresentationPage(direction){if(!isLocalSlidePresenter())return;const page=Math.max(1,Math.min(activePresentation.page_count,activePresentation.page+direction));if(page===activePresentation.page)return;renderPresentation({...activePresentation,page});publishPresentationEvent({type:'presentation-page',deck_id:activePresentation.deck_id,page})}
@@ -451,7 +763,7 @@ setupPresentationFullscreen();
 function screenTile(track,participant,isLocal){const id='screen-'+safeId(track.sid);let tile=$(id);if(!tile){tile=document.createElement('article');tile.id=id;tile.className='video-tile screen-share';tile.dataset.layoutOrder='0';tile.innerHTML=`<button class="btn secondary fullscreen-track fullscreen-auto-ui" type="button" title="Enter full screen" aria-label="Enter full screen" aria-pressed="false">${EXPAND_SCREEN_ICON}</button><span class="video-label"></span>`;ensureStageLayout().equal.prepend(tile);tile.querySelector('.fullscreen-track').onclick=event=>{event.stopPropagation();togglePresentationFullscreen()}}tile.querySelector('.video-label').textContent=(isLocal?'Your':participant.name||'Presenter')+' screen';return tile}
 function refreshStage(){const{grid,equal,focus,main,rail,more}=ensureStageLayout(),tiles=[...grid.querySelectorAll('.video-tile')].filter(tile=>!$('callArea').classList.contains('slides-active')||!tile.classList.contains('screen-share')).sort((a,b)=>Number(a.dataset.layoutOrder||999)-Number(b.dataset.layoutOrder||999)),screen=tiles.find(tile=>tile.classList.contains('screen-share')&&tile.querySelector('video')),manual=manualStageTileId?tiles.find(tile=>tile.id===manualStageTileId):null,primary=$('callArea').classList.contains('slides-active')?null:screen||manual||null;if(manualStageTileId&&!manual)manualStageTileId='';const focusChanged=(primary?.id||'')!==activeStageTileId;if(focusChanged){participantRailExpanded=false;activeStageTileId=primary?.id||''}grid.classList.toggle('sharing',Boolean(screen));grid.classList.toggle('focus-mode',Boolean(primary));for(const tile of tiles){tile.classList.remove('featured','stage-primary','stage-thumbnail','rail-overflow-hidden');const focusButton=tile.querySelector('.focus-tile');if(focusButton){const selected=tile===primary&&!screen;focusButton.textContent=selected?'Return to grid':'Focus';focusButton.title=selected?'Return everyone to equal grid view':'Make this participant the main view';focusButton.setAttribute('aria-label',focusButton.title)}}let hint=$('stageHint');if(!tiles.length){focus.hidden=true;equal.hidden=false;if(!hint){hint=document.createElement('div');hint.id='stageHint';hint.className='stage-hint';hint.textContent='The presenter and shared screen will appear here.';equal.appendChild(hint)}return}hint?.remove();if(!primary){focus.hidden=true;equal.hidden=false;participantRailExpanded=false;const count=tiles.length,columns=count===1?1:count<=4?2:count<=9?3:4,rows=Math.ceil(count/columns);equal.style.setProperty('--gallery-columns',String(columns));equal.style.setProperty('--gallery-rows',String(rows));for(const tile of tiles)equal.appendChild(tile);more.classList.add('hidden');return}equal.hidden=true;focus.hidden=false;primary.classList.add('featured','stage-primary');main.appendChild(primary);const others=tiles.filter(tile=>tile!==primary),visibleLimit=innerWidth<=760?3:Math.max(1,Math.min(5,Math.floor(((grid.clientHeight||600)+8)/((rail.clientWidth||140)+8))));rail.style.setProperty('--rail-visible',String(Math.max(1,Math.min(visibleLimit,others.length))));rail.classList.toggle('is-expanded',participantRailExpanded);for(const [index,tile] of others.entries()){tile.classList.add('stage-thumbnail');tile.classList.toggle('rail-overflow-hidden',!participantRailExpanded&&index>=visibleLimit);rail.insertBefore(tile,more)}const hiddenCount=Math.max(0,others.length-visibleLimit);more.classList.toggle('hidden',hiddenCount===0&&!participantRailExpanded);more.textContent=participantRailExpanded?'Show fewer':`+${hiddenCount} more`;more.setAttribute('aria-expanded',String(participantRailExpanded));more.setAttribute('aria-label',participantRailExpanded?'Show fewer participants':`View ${hiddenCount} more participants`)}
 let stageResizeTimer=null;addEventListener('resize',()=>{clearTimeout(stageResizeTimer);stageResizeTimer=setTimeout(()=>{if($('videoGrid')?.querySelector('.video-tile'))refreshStage()},120)});
-function attachTrack(track,participant,isLocal=false,publication=null){isLocal=isLocal||participant===room.localParticipant;if(track.kind===Track.Kind.Audio&&recordingDestination)addRecordingAudioTrack(track.mediaStreamTrack);if(track.kind===Track.Kind.Audio&&isLocal)return;const isScreen=track.source===Track.Source.ScreenShare,tile=isScreen?screenTile(track,participant,isLocal):tileFor(participant,isLocal);const old=tile.querySelector(`[data-track="${track.sid}"]`);if(old)return;const element=track.attach();element.dataset.track=track.sid;if(track.kind===Track.Kind.Video){tile.prepend(element);if(isScreen){publication?.setVideoDimensions?.({width:1920,height:1080});publication?.setVideoFPS?.(30)}}else tile.appendChild(element);if(!isScreen&&track.kind===Track.Kind.Video)syncCameraTile(participant,isLocal);refreshStage()}function updateCount(){const people=room?[...room.remoteParticipants.values()].filter(participant=>participant.attributes?.role!=='screen').length+1:1;$('participantCount').textContent=people;if($('attendeePanelCount'))$('attendeePanelCount').textContent=`${people} in room`}
+function attachTrack(track,participant,isLocal=false,publication=null){isLocal=isLocal||participant===room.localParticipant;if(track.kind===Track.Kind.Audio&&recordingDestination)addRecordingAudioTrack(track.mediaStreamTrack);if(track.kind===Track.Kind.Audio&&isLocal)return;const isScreen=track.source===Track.Source.ScreenShare,tile=isScreen?screenTile(track,participant,isLocal):tileFor(participant,isLocal);const old=tile.querySelector(`[data-track="${track.sid}"]`);if(old)return;const element=track.attach();element.dataset.track=track.sid;if(track.kind===Track.Kind.Video){tile.prepend(element);if(isScreen){publication?.setVideoDimensions?.({width:1920,height:1080});publication?.setVideoFPS?.(30)}}else tile.appendChild(element);if(!isScreen&&track.kind===Track.Kind.Video)syncCameraTile(participant,isLocal);refreshStage()}function updateCount(){const people=room?[...room.remoteParticipants.values()].filter(participant=>participant.attributes?.role!=='screen').length+1:1;$('participantCount').textContent=people;refreshAttendees()}
 async function stopMobileScreenShare(){if(androidScreenSharing&&window.NucleoAndroid){window.NucleoAndroid.stopScreenShare();return}const publications=mobileScreenPublications.splice(0);for(const publication of publications){if(publication.track)await room.localParticipant.unpublishTrack(publication.track,true)}setControlState('shareScreen','Share screen',false,false);$('deviceFeedback').textContent='Screen sharing stopped.';refreshStage()}
 async function startMobileScreenShare(){if(window.NucleoAndroid?.startScreenShare){window.NucleoAndroid.startScreenShare(location.origin,roomCode,role,authToken);$('deviceFeedback').textContent='Waiting for Android screen-capture permission...';return}if(!navigator.mediaDevices?.getDisplayMedia)throw new Error('Phone screen sharing requires the Arounus Android app. Mobile browsers do not provide screen capture.');const stream=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},audio:true});const video=stream.getVideoTracks()[0];if(!video)throw new Error('No screen was selected.');const videoPublication=await room.localParticipant.publishTrack(video,{source:Track.Source.ScreenShare,simulcast:true,degradationPreference:'maintain-resolution',screenShareEncoding:{maxBitrate:8000000,maxFramerate:30}});mobileScreenPublications.push(videoPublication);const audio=stream.getAudioTracks()[0];if(audio)mobileScreenPublications.push(await room.localParticipant.publishTrack(audio,{source:Track.Source.ScreenShareAudio}));video.addEventListener('ended',()=>stopMobileScreenShare(),{once:true});setControlState('shareScreen','Stop sharing',false,true);$('deviceFeedback').textContent='Your phone screen is being presented.';refreshStage()}
 window.onNucleoAndroidShareState=(state,messageText)=>{androidScreenSharing=state==='sharing';setControlState('shareScreen',androidScreenSharing?'Stop sharing':'Share screen',false,androidScreenSharing);$('deviceFeedback').textContent=messageText||'';refreshStage()};
