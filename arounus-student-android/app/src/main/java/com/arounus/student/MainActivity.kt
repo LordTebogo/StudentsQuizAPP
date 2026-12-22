@@ -989,17 +989,54 @@ class MainActivity : Activity() {
             .put("student_name", profile.getString("full_name", "")).put("answers", answerArray)
     }
 
+    private val chatSurface = Color.rgb(34, 28, 55)
+    private val chatLine = Color.rgb(64, 53, 89)
+    private val chatLime = Color.rgb(220, 249, 144)
+    private val chatDark = Color.rgb(36, 26, 60)
+    private val chatMuted = Color.rgb(190, 181, 212)
+
+    private fun chatAction(label: String, size: Float, action: () -> Unit): TextView =
+        text(label, size, chatDark, true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Color.argb(40, 36, 26, 60)),
+                shape(chatLime, 16), null
+            )
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+
+    private fun chatRow(action: () -> Unit): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(70)
+        setPadding(dp(11), dp(10), dp(11), dp(10))
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(Color.argb(50, 180, 154, 255)),
+            shape(chatSurface, 18, chatLine), null
+        )
+        isFocusable = true
+        setOnClickListener { action() }
+    }
+
     private fun showMessages() {
         enterRoute("messages") { showMessages() }
         heading("Chats")
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        actions.addView(text("Your conversations", 15f, muted), LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(text("✎", 26f, baseBlue, true).apply {
-            gravity = Gravity.CENTER; contentDescription = "Start a new chat"; background = shape(cyan, 22)
-            setOnClickListener { showContacts() }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        body.addView(actions, margin(4, 14))
-        val filter = field("Search chats")
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(15), dp(12), dp(12), dp(12))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(chatDark, Color.rgb(76, 50, 134))).apply { cornerRadius = dp(22).toFloat() }
+        }
+        actions.addView(text("Message a tutor or Arounus support", 15f, Color.WHITE, true).apply {
+            setPadding(0, 0, dp(8), 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(chatAction("New chat", 14f) { showContacts() })
+        body.addView(actions, margin(4, 12))
+        val filter = field("Search chats").apply { background = shape(chatSurface, 15, chatLine) }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(list, margin(10, 0))
         request("/student/messages?summary=true") { data ->
@@ -1014,24 +1051,29 @@ class MainActivity : Activity() {
                     val type = item.optString("peer_type")
                     val id = item.optInt("peer_id")
                     val unread = item.optInt("unread_count")
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(4), dp(13), dp(4), dp(13)); setOnClickListener { showConversation(type, id, name) }
-                    }
+                    val row = chatRow { showConversation(type, id, name) }
                     row.addView(chatAvatar(name), LinearLayout.LayoutParams(dp(52), dp(52)))
                     val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, dp(8), 0) }
-                    copy.addView(text(name, 17f, ink, unread > 0))
+                    copy.addView(text(name, 16f, ink, true).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
                     copy.addView(text((if (item.optBoolean("is_outgoing")) "You: " else "") + item.optString("content"), 14f, muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, margin(5, 0))
                     row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
                     val meta = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
-                    meta.addView(text(item.optString("created_at").take(10), 11f, if (unread > 0) cyan else muted))
-                    if (unread > 0) meta.addView(text("$unread", 12f, baseBlue, true).apply { gravity = Gravity.CENTER; background = shape(cyan, 16) }, LinearLayout.LayoutParams(dp(28), dp(28)).apply { topMargin = dp(7) })
+                    meta.addView(text(item.optString("created_at").take(10), 11f, chatMuted))
+                    if (unread > 0) meta.addView(text("$unread", 12f, chatDark, true).apply {
+                        gravity = Gravity.CENTER
+                        minWidth = dp(26)
+                        setPadding(dp(5), 0, dp(5), 0)
+                        background = shape(chatLime, 16)
+                        contentDescription = "$unread unread messages"
+                    }, LinearLayout.LayoutParams(-2, dp(26)).apply { topMargin = dp(5) })
                     row.addView(meta)
-                    list.addView(row)
-                    list.addView(View(this).apply { setBackgroundColor(stroke) }, LinearLayout.LayoutParams(-1, dp(1)))
+                    list.addView(row, margin(0, 7))
                     shown++
                 }
-                if (shown == 0) list.addView(text(if (query.isBlank()) "No chats yet. Tap the pencil to start one." else "No chats match your search.", 15f, muted).apply { gravity = Gravity.CENTER; setPadding(dp(18), dp(60), dp(18), dp(24)) })
+                if (shown == 0) list.addView(text(if (query.isBlank()) "No chats yet. Tap New chat to start one." else "No chats match your search.", 15f, muted).apply { gravity = Gravity.CENTER; setPadding(dp(18), dp(60), dp(18), dp(24)) })
             }
             filter.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -1042,18 +1084,29 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun chatAvatar(name: String): TextView = text(name.trim().firstOrNull()?.uppercase() ?: "?", 21f, cyan, true).apply {
-        gravity = Gravity.CENTER; background = shape(Color.rgb(26, 75, 83), 28)
+    private fun chatAvatar(name: String): TextView {
+        val initials = name.trim().split(Regex("\\s+")).take(2).mapNotNull { it.firstOrNull() }
+            .joinToString("").uppercase(Locale.ROOT).ifEmpty { "?" }
+        val fill = when (initials.sumOf { it.code } % 3) {
+            0 -> Color.rgb(233, 223, 255)
+            1 -> Color.rgb(220, 246, 235)
+            else -> Color.rgb(255, 227, 219)
+        }
+        return text(initials, 16f, chatDark, true).apply {
+            gravity = Gravity.CENTER
+            background = shape(fill, 17)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
     }
 
     private fun showContacts() {
         enterRoute("contacts") { showContacts() }
         heading("New chat")
-        body.addView(text("SELECT A CONTACT", 12f, cyan, true), margin(8, 10))
-        chatContact("Administrator", "Arounus support") { showConversation("admin", 0, "Administrator") }
+        body.addView(text("Arounus support", 14f, chatMuted, true), margin(8, 8))
+        chatContact("Administrator", "Get help with your account") { showConversation("admin", 0, "Administrator") }
         request("/student/message-lecturers") { data ->
             val tutors = data.optJSONArray("items") ?: JSONArray()
-            body.addView(text("YOUR TUTORS", 12f, violet, true), margin(20, 4))
+            body.addView(text("Your tutors", 14f, chatMuted, true), margin(16, 8))
             if (tutors.length() == 0) line("No tutors are assigned to your modules yet.")
             for (i in 0 until tutors.length()) {
                 val tutor = tutors.optJSONObject(i) ?: continue
@@ -1067,14 +1120,13 @@ class MainActivity : Activity() {
     }
 
     private fun chatContact(name: String, detail: String, action: () -> Unit) {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), dp(13), dp(4), dp(13)); setOnClickListener { action() } }
+        val row = chatRow(action)
         row.addView(chatAvatar(name), LinearLayout.LayoutParams(dp(52), dp(52)))
         val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, 0, 0) }
         copy.addView(text(name, 17f, ink, true))
         copy.addView(text(detail, 13f, muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, margin(4, 0))
         row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        body.addView(row)
-        body.addView(View(this).apply { setBackgroundColor(stroke) }, LinearLayout.LayoutParams(-1, dp(1)))
+        body.addView(row, margin(0, 7))
     }
 
     private fun showConversation(type: String, id: Int, name: String) {
@@ -1085,24 +1137,33 @@ class MainActivity : Activity() {
         menuIcon.setOnClickListener { handleBack() }
         searchIcon.visibility = View.INVISIBLE
         bottomBar.visibility = View.GONE
-        pageScroll.setBackgroundColor(Color.rgb(10, 25, 34))
+        pageScroll.setBackgroundColor(Color.rgb(22, 17, 41))
+        chatComposer.background = shape(chatSurface, 18, chatLine)
         chatComposer.visibility = View.VISIBLE
         val content = EditText(this).apply {
-            hint = "Message"; setHintTextColor(muted); setTextColor(ink); textSize = 16f
-            minLines = 1; maxLines = 4; inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            setPadding(dp(16), dp(12), dp(16), dp(12)); background = shape(baseBlue, 24)
+            hint = "Write a message…"
+            setHintTextColor(chatMuted)
+            setTextColor(ink)
+            textSize = 16f
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 1
+            maxLines = 4
+            minimumHeight = dp(48)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(2000))
+            setPadding(dp(13), dp(10), dp(13), dp(10))
+            background = shape(chatDark, 16, chatLine)
         }
         chatComposer.addView(content, LinearLayout.LayoutParams(0, -2, 1f))
-        chatComposer.addView(text("➤", 22f, baseBlue, true).apply {
-            gravity = Gravity.CENTER; contentDescription = "Send message"; background = shape(cyan, 24)
-            setOnClickListener {
-                val value = content.text.toString().trim()
-                if (value.isEmpty()) return@setOnClickListener
+        val send = chatAction("Send", 14f) {
+            val value = content.text.toString().trim()
+            if (value.isNotEmpty()) {
                 request("/student/messages", "POST", JSONObject().put("recipient_type", type).put("recipient_id", id).put("content", value)) {
                     showConversation(type, id, name)
                 }
             }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { leftMargin = dp(8) })
+        }.apply { contentDescription = "Send message" }
+        chatComposer.addView(send, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         val threadView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(threadView)
         request("/student/messages") { data ->
@@ -1123,14 +1184,28 @@ class MainActivity : Activity() {
                     lastDay = day
                 }
                 val bubble = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(8))
-                    background = shape(if (outgoing) Color.rgb(20, 87, 79) else panel, 16)
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), dp(10), dp(14), dp(8))
+                    val round = dp(17).toFloat()
+                    val tail = dp(5).toFloat()
+                    background = shape(if (outgoing) Color.rgb(87, 60, 165) else chatSurface, 17,
+                        if (outgoing) null else chatLine).apply {
+                        cornerRadii = floatArrayOf(round, round, round, round,
+                            if (outgoing) tail else round, if (outgoing) tail else round,
+                            if (outgoing) round else tail, if (outgoing) round else tail)
+                    }
                 }
                 bubble.addView(text(item.optString("content"), 16f, ink).apply {
                     maxWidth = minOf(dp(450), (resources.displayMetrics.widthPixels * 0.7f).toInt())
                 })
                 val time = item.optString("created_at").drop(11).take(5)
-                bubble.addView(text(time + if (outgoing) (if (item.optString("read_at").isNotBlank()) "  ✓✓" else "  ✓") else "", 11f, muted).apply { gravity = Gravity.END }, margin(6, 0))
+                val read = !item.isNull("read_at") && item.optString("read_at").isNotBlank()
+                val ticks = if (!outgoing) "" else if (read) "  ✓✓" else "  ✓"
+                val delivery = if (!outgoing) "" else if (read) ", read" else ", sent"
+                bubble.addView(text(time + ticks, 11f, if (outgoing && read) chatLime else chatMuted).apply {
+                    gravity = Gravity.END
+                    contentDescription = time + delivery
+                }, margin(4, 0))
                 threadView.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
                     gravity = if (outgoing) Gravity.END else Gravity.START; topMargin = dp(7)
                 })
