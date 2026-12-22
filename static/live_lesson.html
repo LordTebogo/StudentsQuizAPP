@@ -155,12 +155,46 @@
 </style>
 <script src="/static/experience.js?v=17"></script><script>
 const $=id=>document.getElementById(id),studentToken=sessionStorage.getItem('studentToken')||'',lecturerToken=sessionStorage.getItem('lecturerToken')||'',guestSession=(()=>{try{return JSON.parse(sessionStorage.getItem('liveGuestSession')||'null')}catch(_){return null}})(),inviteRoom=NucleoLiveInvite.roomCode(new URLSearchParams(location.search).get('room')),role=NucleoLiveInvite.accountRole(sessionStorage.getItem('activeRole'),lecturerToken,studentToken,Boolean(inviteRoom&&guestSession?.room===inviteRoom)),authToken=role==='guest'?guestSession.token:role==='lecturer'?lecturerToken:studentToken;let room=null,roomCode='',cameraRequested=false,mobileScreenPublications=[],androidScreenSharing=false,sessionRecorder=null,recordingCapture=null,recordingMicCapture=null,recordingChunks=[],recordingAudioContext=null,recordingDestination=null,recordingStopPromise=null,resolveRecordingStop=null,recordingDownloadUrl=null,recordingNeedsConfirmation=false,reactionSocket=null,reactionSocketRetry=null,meetingAudioContext=null,localHandRaised=false,meetingSoundsEnabled=localStorage.getItem('nucleoMeetingSounds')!=='off',activePresentation=null,slideUploadBusy=false;const recordingAudioTracks=new Map();let {Room,RoomEvent,Track}=window.LivekitClient||{};
-if(role==='lecturer')$('backLink').href='/lecturers';else if(role==='student')$('backLink').href='/students';
-const invited=NucleoLiveInvite.roomCode(new URLSearchParams(location.search).get('room'));if(invited)$('roomCode').value=invited;if(role==='lecturer')$('copyJoinInvite').classList.remove('hidden');
+const backLink = $('backLink');
+if (backLink && role === 'lecturer') backLink.href = '/lecturers';
+else if (backLink && role === 'student') backLink.href = '/students';
+const copyJoinInviteButton = $('copyJoinInvite');
+if (inviteRoom) $('roomCode').value = inviteRoom;
+if (role === 'lecturer') copyJoinInviteButton?.classList.remove('hidden');
 if(role==='lecturer'){const quality=document.createElement('select');quality.id='recordingQuality';quality.className='recording-quality';quality.title='Recording quality';quality.setAttribute('aria-label','Recording quality');quality.innerHTML='<option value="balanced">Balanced · 1080p</option><option value="high">High · 1440p</option><option value="ultra">Ultra · 4K</option>';const button=document.createElement('button');button.id='recordSession';button.type='button';button.className='btn secondary control-button recording-control';button.title='Record an entire screen, application window, or browser tab';button.innerHTML='<span class="control-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg></span><span class="control-label">Record screen</span>';$('leaveCall').before(quality,button);button.onclick=toggleSessionRecording;const backup=document.createElement('a');backup.id='recordingDownload';backup.className='btn secondary hidden';backup.textContent='Download MP4 again';button.after(backup)}
-$('generateRoom').onclick=()=>{$('roomCode').value='LIVE-'+crypto.getRandomValues(new Uint32Array(1))[0].toString(36).toUpperCase().slice(0,6)};$('copyJoinInvite').onclick=()=>copyRoomInvite($('roomCode').value,$('copyJoinInvite'));async function copyRoomInvite(code,button){const feedback=text=>$('callArea').classList.contains('hidden')?message(text):showMeetingNotice(text);const m=window.liveModuleInvite;const url=m&&m.room===code?location.origin+`/live?module=${encodeURIComponent(m.module)}&tutor=${encodeURIComponent(m.tutor)}&invite=1`:NucleoLiveInvite.shareUrl(location.origin,code);if(!url){feedback('Enter or generate a valid room code before copying the link.');return}try{await navigator.clipboard.writeText(url);button.textContent='Link copied';setTimeout(()=>button.textContent=button.id==='copyJoinInvite'?'Copy student link':'Copy invite',2400)}catch(_){feedback('The link could not be copied. Check clipboard permission and try again.')}}function clean(value){return value.toUpperCase().replace(/[^A-Z0-9_-]/g,'').slice(0,32)}function message(text,error=true){$('joinMessage').innerHTML=`<div class="msg ${error?'error':'ok'}">${text.replace(/[<>&]/g,'')}</div>`}
-function setJoinLoading(active,wantsCamera=false){const selected=wantsCamera?$('joinCamera'):$('joinListen');for(const control of [$('joinCamera'),$('joinListen'),$('generateRoom'),$('roomCode')])control.disabled=active;$('joinCamera').classList.remove('button-loading');$('joinListen').classList.remove('button-loading');$('joinCamera').textContent='Join with camera';$('joinListen').textContent='Join without camera';if(active){selected.classList.add('button-loading');selected.textContent='Joining...';selected.setAttribute('aria-busy','true')}else{selected.removeAttribute('aria-busy')}}
-const waitFor=(promise,timeout,text)=>Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error(text)),timeout))]);
+const generateRoomButton = $('generateRoom');
+if (generateRoomButton) generateRoomButton.onclick = () => {
+  $('roomCode').value = 'LIVE-' + crypto.getRandomValues(new Uint32Array(1))[0].toString(36).toUpperCase().slice(0, 6);
+};
+if (copyJoinInviteButton) copyJoinInviteButton.onclick = () => copyRoomInvite($('roomCode').value, copyJoinInviteButton);
+async function copyRoomInvite(code,button){const feedback=text=>$('callArea').classList.contains('hidden')?message(text):showMeetingNotice(text);const m=window.liveModuleInvite;const url=m&&m.room===code?location.origin+`/live?module=${encodeURIComponent(m.module)}&tutor=${encodeURIComponent(m.tutor)}&invite=1`:NucleoLiveInvite.shareUrl(location.origin,code);if(!url){feedback('Enter or generate a valid room code before copying the link.');return}try{await navigator.clipboard.writeText(url);button.textContent='Link copied';setTimeout(()=>button.textContent=button.id==='copyJoinInvite'?'Copy student link':'Copy invite',2400)}catch(_){feedback('The link could not be copied. Check clipboard permission and try again.')}}function clean(value){return value.toUpperCase().replace(/[^A-Z0-9_-]/g,'').slice(0,32)}function message(text,error=true){$('joinMessage').innerHTML=`<div class="msg ${error?'error':'ok'}">${text.replace(/[<>&]/g,'')}</div>`}
+function setJoinLoading(active, wantsCamera = false) {
+  const camera = $('joinCamera'), listen = $('joinListen');
+  const selected = wantsCamera ? camera : listen;
+  for (const control of [camera, listen, generateRoomButton, $('roomCode')]) {
+    if (control) control.disabled = active;
+  }
+  camera.classList.remove('button-loading');
+  listen.classList.remove('button-loading');
+  camera.textContent = 'Join with camera';
+  listen.textContent = 'Join without camera';
+  if (active) {
+    $('joinMessage').replaceChildren();
+    selected.classList.add('button-loading');
+    selected.textContent = 'Joining...';
+    selected.setAttribute('aria-busy', 'true');
+  } else {
+    selected.removeAttribute('aria-busy');
+  }
+}
+
+function waitFor(promise, timeout, text) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(text)), timeout);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
 function prepareMeetingAudio(){if(!meetingSoundsEnabled)return Promise.resolve(null);try{meetingAudioContext=meetingAudioContext||new (window.AudioContext||window.webkitAudioContext)();return meetingAudioContext.state==='suspended'?meetingAudioContext.resume().then(()=>meetingAudioContext).catch(()=>null):Promise.resolve(meetingAudioContext)}catch(_){meetingAudioContext=null;return Promise.resolve(null)}}
 async function playMeetingTone(kind){if(!meetingSoundsEnabled)return;const context=await prepareMeetingAudio();if(!context||context.state!=='running')return;const notes=kind==='hand'?[[659,0,.13],[784,.15,.13],[988,.3,.2]]:[[880,0,.1],[1175,.12,.16]],start=context.currentTime+.01;for(const[frequency,delay,duration]of notes){const oscillator=context.createOscillator(),gain=context.createGain(),noteStart=start+delay;oscillator.type=kind==='hand'?'triangle':'sine';oscillator.frequency.setValueAtTime(frequency,noteStart);gain.gain.setValueAtTime(.0001,noteStart);gain.gain.exponentialRampToValueAtTime(kind==='hand'?.075:.055,noteStart+.018);gain.gain.exponentialRampToValueAtTime(.0001,noteStart+duration);oscillator.connect(gain).connect(context.destination);oscillator.start(noteStart);oscillator.stop(noteStart+duration+.03)}}
 async function ensureLiveLibrary(){if(Room)return true;if(window.LivekitClient?.Room){({Room,RoomEvent,Track}=window.LivekitClient);return true;}for(const source of ['https://unpkg.com/livekit-client@2.21.0/dist/livekit-client.umd.min.js','https://cdn.jsdelivr.net/npm/livekit-client@2.21.0/dist/livekit-client.umd.min.js']){try{await waitFor(new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=source;script.onload=resolve;script.onerror=reject;document.head.appendChild(script)}),12000,'Video library timed out');if(window.LivekitClient){({Room,RoomEvent,Track}=window.LivekitClient);return true}}catch(_){}}return false}
