@@ -17,6 +17,9 @@
   }
 
   const icons = {
+    play: '<path d="m8 5 11 7-11 7V5Z"/>',
+    mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3m-3 0h6"/>',
+    video: '<rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
     refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1"/>',
     chat: '<path d="M15 4H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1v4l5-4h3a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Z"/><path d="M20 9v7a2 2 0 0 1-2 2h-3M8 10h5"/>',
@@ -36,6 +39,228 @@
     const tint = Array.from(initials).reduce((sum, char) => sum + char.codePointAt(0), 0) % 4;
     return `<span class="chat-avatar" aria-hidden="true" data-tint="${tint}"><span>${esc(initials)}</span>${safe?`<img src="${esc(safe)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:''}</span>`;
   }
+
+  const mediaLabels = {voice:'Voice note', video:'Video'};
+  const mediaSizes = {voice:4, video:16};
+  function mediaApi(request, path) {
+    return {
+      async send(thread, kind, file, anonymous) {
+        const query = new URLSearchParams({
+          recipient_type:thread.type, recipient_id:thread.id ?? 0, kind, is_anonymous:anonymous
+        });
+        return request(path + '/media?' + query, {
+          method:'POST', redirect:'error', headers:{'Content-Type':file.type}, body:file
+        });
+      },
+      async open(id, signal) {
+        const response = await request(path + '/media/' + encodeURIComponent(id) + '/open', {
+          method:'POST', cache:'no-store', redirect:'error', rawResponse:true, signal
+        });
+        const ttl = response.headers.get('X-Message-Media-Ttl-Ms');
+        const expires = ttl === null ? null : Date.now() + Number(ttl);
+        return {blob:await response.blob(), expires};
+      }
+    };
+  }
+
+  function mediaDialog(host, transport, onSent, onOpened, onExpired) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'chat-media-dialog';
+    dialog.setAttribute('aria-label', 'Chat attachment');
+    host.append(dialog);
+    let generation = 0, url, expiration, controller, recorder, stream, recordingLimit, playingId, sending = false;
+
+    function release() {
+      generation++;
+      playingId = null;
+      controller?.abort();
+      controller = null;
+      clearTimeout(expiration);
+      clearTimeout(recordingLimit);
+      if (recorder?.state === 'recording') recorder.stop();
+      recorder = null;
+      stream?.getTracks().forEach(track => track.stop());
+      stream = null;
+      const player = dialog.querySelector('audio,video');
+      if (player) {
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+      }
+      if (url) URL.revokeObjectURL(url);
+      url = null;
+      dialog.replaceChildren();
+    }
+    dialog.addEventListener('close', () => { if (!dialog.open) release(); });
+    dialog.addEventListener('cancel', event => { if (sending) event.preventDefault(); });
+
+    function panel(title, body) {
+      release();
+      dialog.innerHTML = `<div class="chat-media-panel">
+        <div class="chat-media-heading"><h3>${title}</h3><button type="button" data-media-close>Close</button></div>
+        ${body}<p class="chat-media-status" role="status"></p>
+      </div>`;
+      dialog.querySelector('[data-media-close]').onclick = () => dialog.close();
+      if (!dialog.open) dialog.showModal();
+      return dialog.querySelector('.chat-media-status');
+    }
+
+    function endPlayback() {
+      if (dialog.open) dialog.close();
+      onExpired();
+    }
+
+    function syncPlayback(messages) {
+      if (!playingId || !dialog.open) return;
+      const media = messages.find(message => message.media?.id === playingId)?.media;
+      clearTimeout(expiration);
+      if (!media) dialog.close();
+      else if (media.expires_at != null) {
+        expiration = setTimeout(endPlayback, Math.max(0, media.expires_at - Date.now()));
+      }
+    }
+
+    async function play(media) {
+      const label = mediaLabels[media.kind];
+      const status = panel(label, '<div data-media-player></div>');
+      status.textContent = 'Opening…';
+      playingId = media.id;
+      const current = generation;
+      controller = new AbortController();
+      try {
+        const {blob, expires} = await transport.open(media.id, controller.signal);
+        if (current !== generation || !dialog.open) return;
+        if (expires !== null) onOpened(media.id, expires);
+        if (expires !== null && expires <= Date.now()) {
+          dialog.close();
+          onExpired();
+          return;
+        }
+        url = URL.createObjectURL(blob);
+        const player = document.createElement(media.kind === 'voice' ? 'audio' : 'video');
+        player.controls = true;
+        player.playsInline = true;
+        player.setAttribute('controlsList', 'nodownload');
+        player.src = url;
+        dialog.querySelector('[data-media-player]').append(player);
+        status.textContent = '';
+        player.addEventListener('error', () => { status.textContent = 'This file could not play on this device.'; });
+        if (expires !== null) {
+          expiration = setTimeout(endPlayback, Math.max(0, expires - Date.now()));
+        }
+        player.focus();
+        player.play().catch(() => {});
+      } catch (error) {
+        if (current === generation && dialog.open) status.textContent = error.message;
+      }
+    }
+
+    function compose(thread, kind, anonymous) {
+      const voice = kind === 'voice';
+      const title = voice ? 'Record a voice note' : 'Send a video';
+      const status = panel(title, voice
+        ? '<button type="button" data-record>Start recording</button><audio controls hidden></audio>'
+        : '<label>Choose an MP4, MOV or WebM video<input type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"></label>');
+      status.insertAdjacentHTML('beforebegin', `<p>Disappears 3 hours after the recipient opens it.</p>
+        <button type="button" class="chat-media-send" disabled>Send ${voice ? 'voice note' : 'video'}</button>`);
+      const send = dialog.querySelector('.chat-media-send');
+      const close = dialog.querySelector('[data-media-close]');
+      let attachment;
+      const current = generation;
+
+      function select(file) {
+        attachment = null;
+        send.disabled = true;
+        if (!file?.size) return;
+        if (file.size > mediaSizes[kind] * 1024 * 1024) {
+          status.textContent = `Choose a file up to ${mediaSizes[kind]} MB.`;
+          return;
+        }
+        attachment = file;
+        status.textContent = '';
+        send.disabled = false;
+      }
+      const fileInput = dialog.querySelector('input[type=file]');
+      if (fileInput) fileInput.onchange = () => {
+        const file = fileInput.files[0];
+        if (!file) return;
+        const type = {mp4:'video/mp4', mov:'video/quicktime', webm:'video/webm'}[file.name.split('.').at(-1).toLowerCase()];
+        select(file.type || !type ? file : new Blob([file], {type}));
+      };
+
+      const record = dialog.querySelector('[data-record]');
+      if (record) record.onclick = async () => {
+        if (recorder?.state === 'recording') { recorder.stop(); return; }
+        record.disabled = true;
+        send.disabled = true;
+        const preview = dialog.querySelector('audio');
+        if (url) {
+          preview.pause();
+          preview.removeAttribute('src');
+          preview.load();
+          URL.revokeObjectURL(url);
+          url = null;
+        }
+        preview.hidden = true;
+        try {
+          const types = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+          const mimeType = types.find(type => window.MediaRecorder?.isTypeSupported(type));
+          if (!navigator.mediaDevices?.getUserMedia || !mimeType) throw new Error('Voice recording is unavailable in this browser.');
+          const input = await navigator.mediaDevices.getUserMedia({audio:true});
+          if (current !== generation || !dialog.open) { input.getTracks().forEach(track => track.stop()); return; }
+          stream = input;
+          recorder = new MediaRecorder(input, {mimeType, audioBitsPerSecond:96000});
+          const chunks = [];
+          recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+          recorder.onstop = () => {
+            input.getTracks().forEach(track => track.stop());
+            clearTimeout(recordingLimit);
+            if (current !== generation || !dialog.open) return;
+            const audio = dialog.querySelector('audio');
+            select(new Blob(chunks, {type:mimeType.split(';')[0]}));
+            if (url) URL.revokeObjectURL(url);
+            audio.hidden = !attachment;
+            if (attachment) audio.src = url = URL.createObjectURL(attachment);
+            else audio.removeAttribute('src');
+            record.textContent = 'Record again';
+            record.disabled = false;
+          };
+          recorder.start();
+          status.textContent = 'Recording…';
+          record.textContent = 'Stop recording';
+          record.disabled = false;
+          recordingLimit = setTimeout(() => { if (recorder?.state === 'recording') recorder.stop(); }, 120000);
+        } catch(error) {
+          if (current !== generation || !dialog.open) return;
+          stream?.getTracks().forEach(track => track.stop());
+          status.textContent = error.name === 'NotAllowedError' ? 'Allow microphone access to record a voice note.' : error.message;
+          send.disabled = !attachment;
+          record.disabled = false;
+        }
+      };
+      send.onclick = async () => {
+        if (!attachment || sending) return;
+        sending = true;
+        for (const input of [send, close, fileInput, record]) if (input) input.disabled = true;
+        status.textContent = 'Sending…';
+        try {
+          const message = await transport.send(thread, kind, attachment, anonymous);
+          if (current === generation && dialog.open) {
+            dialog.close();
+            onSent(thread, message);
+          }
+        } catch(error) {
+          status.textContent = error.message;
+        } finally {
+          sending = false;
+          for (const input of [send, close, fileInput, record]) if (input) input.disabled = false;
+        }
+      };
+    }
+
+    return {play, compose, syncPlayback, destroy:() => { release(); dialog.remove(); }};
+  }
+
   function mount(host, config) {
     host._arounusChat?.destroy();
     let rows=[],contacts=[],selected=null,filter='',unreadOnly=false,busy=false,loading=false,dead=false,timer,signature='',messagesLoaded=false;
@@ -69,11 +294,42 @@
     const list = host.querySelector('.chat-contacts');
     const pane = host.querySelector('.chat-conversation');
     const status = host.querySelector('.chat-status');
+    const welcome = pane.innerHTML;
     const search = host.querySelector('input[type=search]');
     const filters = [...host.querySelectorAll('[data-chat-filter]')];
     list.innerHTML = '<div class="chat-empty" role="status">Loading chats…</div>';
+    let expiryTimer;
+    const isExpired = row => row.media?.expires_at != null && row.media.expires_at <= Date.now();
+    const media = config.media && mediaDialog(host, config.media, (thread, message) => {
+      if (dead) return;
+      rows.push({...message, peer_type:thread.type, peer_id:thread.id, peer_name:thread.name,
+        peer_image_url:thread.image, is_outgoing:true, unread:false});
+      remember();
+      build();
+      if (selected === thread.key && host.classList.contains('chat-is-open')) open(thread.key);
+      refresh();
+    }, (id, expires) => {
+      const row = rows.find(message => message.media?.id === id);
+      if (row) row.media.expires_at = expires;
+      scheduleExpiry();
+    }, expireRows);
+
+    function expireRows() {
+      remember();
+      build();
+      if (selected && host.classList.contains('chat-is-open')) open(selected);
+    }
+    function scheduleExpiry() {
+      clearTimeout(expiryTimer);
+      const next = rows.reduce((deadline, row) => Math.min(deadline, row.media?.expires_at ?? Infinity), Infinity);
+      if (Number.isFinite(next)) expiryTimer = setTimeout(expireRows, Math.max(0, next - Date.now()));
+    }
+
     const keyFor=r=>r.review_only?`review:${[r.sender_type+':'+(r.sender_id??'anonymous-'+r.id),r.recipient_type+':'+r.recipient_id].sort().join('|')}`:`${r.peer_type}:${r.peer_id??('anonymous-'+r.id)}`;
     function build() {
+      rows = rows.filter(row => !isExpired(row));
+      media?.syncPlayback(rows);
+      scheduleExpiry();
       threads=new Map();
       contacts.forEach(c=>threads.set(`${c.type}:${c.id}`,{...c,key:`${c.type}:${c.id}`,messages:[],unread:0}));
       [...rows,...pending.values()].sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))||a.id-b.id).forEach(r=>{
@@ -144,7 +400,11 @@
         return `${divider}<article class="chat-bubble ${m.is_outgoing ? 'chat-sent' : 'chat-received'}"
           ${m.local_key ? `data-local-key="${esc(m.local_key)}"` : ''}>
           ${t.review ? `<strong>${esc(m.sender_name)}</strong>` : ''}
-          <p>${esc(m.content)}</p>
+          ${m.media && media && !t.review
+            ? `<button type="button" class="chat-open-media" data-open-media="${esc(m.media.id)}">
+                 ${icon('play')} <span>${mediaLabels[m.media.kind]}</span>
+                 <span class="chat-sr-only">. Open attachment</span></button>`
+            : `<p>${esc(m.content)}</p>`}
           <div class="chat-meta">
             ${m.is_anonymous ? '<span>Anonymous ·</span>' : ''}
             <time datetime="${esc(m.created_at)}">${esc(date(m.created_at))}</time>
@@ -165,6 +425,10 @@
           <textarea name="message" rows="1" maxlength="2000" placeholder="Write a message…" required>${esc(draft.text || '')}</textarea>
         </label>
         <button type="submit" class="chat-send">${icon('send')}<span class="chat-send-label">Send<span class="chat-sr-only"> message</span></span></button>
+        ${media ? `<div class="chat-media-tools">
+          <button type="button" data-compose-media="voice">${icon('mic')} Voice note</button>
+          <button type="button" data-compose-media="video">${icon('video')} Video</button>
+        </div>` : ''}
         ${config.anonymous ? `<label class="chat-anonymous">
           <input name="anonymous" type="checkbox" ${draft.anonymous ? 'checked' : ''}> <span>Send anonymously</span>
           <small>Your name and photo will be hidden. Personal replies are unavailable.</small>
@@ -173,7 +437,12 @@
     }
     function open(key, focus = false) {
       const t = threads.get(key);
-      if (!t) return;
+      if (!t) {
+        selected = null;
+        host.classList.remove('chat-is-open');
+        pane.innerHTML = welcome;
+        return;
+      }
       if (selected !== key) remember();
       selected = key;
       host.classList.add('chat-is-open');
@@ -193,6 +462,13 @@
         (list.querySelector('[aria-pressed=true]') || filters.find(button => button.getAttribute('aria-pressed') === 'true'))?.focus();
       });
       pane.querySelector('form')?.addEventListener('submit', send);
+      pane.querySelectorAll('[data-compose-media]').forEach(button => button.onclick = () => {
+        media.compose(t, button.dataset.composeMedia, !!pane.querySelector('[name=anonymous]')?.checked);
+      });
+      pane.querySelectorAll('[data-open-media]').forEach(button => button.onclick = () => {
+        const item = t.messages.find(message => message.media?.id === button.dataset.openMedia);
+        if (item && !isExpired(item)) media.play(item.media);
+      });
       pane.querySelector('textarea')?.addEventListener('input', remember);
       pane.querySelector('[name=anonymous]')?.addEventListener('change', remember);
       const sendButton = pane.querySelector('.chat-send');
@@ -226,7 +502,7 @@
     }
     async function refresh() {
       if(loading||dead)return;loading=true;const button=host.querySelector('.chat-refresh');button.disabled=true;
-      try {const showPreview=preview=>{if(dead||messagesLoaded)return;rows=preview.rows||[];if(preview.contacts)contacts=preview.contacts;build()};showPreview.initial=!messagesLoaded;const result=await config.load(showPreview);if(dead)return;remember();rows=result.rows||[];if(result.contacts)contacts=result.contacts;messagesLoaded=true;const next=JSON.stringify(result);const changed=signature!==next;signature=next;build();if(selected&&(changed||pane.querySelector('[role="status"]'))&&!busy&&host.classList.contains('chat-is-open')){const log=pane.querySelector('.chat-log'),scroll=log?.scrollTop||0,nearEnd=!log||log.scrollHeight-log.scrollTop-log.clientHeight<60;const text=pane.querySelector('textarea'),active=document.activeElement===text,start=text?.selectionStart,end=text?.selectionEnd;open(selected);if(!nearEnd)pane.querySelector('.chat-log').scrollTop=scroll;if(active){const nextText=pane.querySelector('textarea');nextText?.focus();nextText?.setSelectionRange(start,end)}}status.textContent='';}
+      try {const showPreview=preview=>{if(dead||messagesLoaded)return;rows=preview.rows||[];if(preview.contacts)contacts=preview.contacts;build()};showPreview.initial=!messagesLoaded;const result=await config.load(showPreview);if(dead)return;remember();rows=result.rows||[];if(result.contacts)contacts=result.contacts;messagesLoaded=true;const next=JSON.stringify(result);const changed=signature!==next;signature=next;build();if(selected&&(changed||pane.querySelector('[role="status"]'))&&!busy&&host.classList.contains('chat-is-open')){const log=pane.querySelector('.chat-log'),scroll=log?.scrollTop||0,nearEnd=!log||log.scrollHeight-log.scrollTop-log.clientHeight<60;const text=pane.querySelector('textarea'),active=document.activeElement===text,start=text?.selectionStart,end=text?.selectionEnd;open(selected);if(!nearEnd&&pane.querySelector('.chat-log'))pane.querySelector('.chat-log').scrollTop=scroll;if(active){const nextText=pane.querySelector('textarea');nextText?.focus();nextText?.setSelectionRange(start,end)}}status.textContent='';}
       catch(error){status.textContent=error.message||'Chats could not load. Try refreshing.';if(!messagesLoaded){const log=pane.querySelector('.chat-log');if(log)log.innerHTML='<div class="chat-empty" role="alert">Messages could not load. Try refreshing.</div>';if(!threads.size)list.innerHTML='<div class="chat-empty" role="alert">Chats could not load. Try refreshing.</div>'}}
       finally{loading=false;if(!dead)button.disabled=false}
     }
@@ -243,10 +519,10 @@
     }));
     host.querySelector('.chat-refresh').addEventListener('click',refresh);
     timer=setInterval(()=>{if(!host.isConnected){api.destroy();return}if(!document.hidden&&!host.closest('[hidden],.hidden')&&(!host.closest('dialog')||host.closest('dialog').open)&&host.getClientRects().length)refresh()},20000);
-    const api={refresh,open:(type,id,name,image)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image});build()}open(key,true)},destroy:()=>{dead=true;clearInterval(timer);drafts.clear()},get count(){return rows.length}};
+    const api={refresh,open:(type,id,name,image)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image});build()}open(key,true)},destroy:()=>{dead=true;clearInterval(timer);clearTimeout(expiryTimer);media?.destroy();drafts.clear()},get count(){return rows.length}};
     host._arounusChat=api;api.ready=refresh();return api;
   }
-  window.ArounusChat={mount,avatar};
+  window.ArounusChat={mount,avatar,mediaApi};
 })();
 
 window.ArounusChat.installWorkspace = role => {
@@ -254,6 +530,7 @@ window.ArounusChat.installWorkspace = role => {
   const request=async(path,options={})=>{
     if(role==='admin')return api(path,options);
     const response=await fetch(path,{...options,cache:'no-store',headers:{...options.headers,[role==='student'?'X-Student-Token':'X-Lecturer-Token']:token}});
+    if (response.ok && options.rawResponse) return response;
     const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.detail||'Could not load messages');return data;
   };
   const post=(path,payload)=>request(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -269,6 +546,7 @@ window.ArounusChat.installWorkspace = role => {
     let people=[];
     const chat=ArounusChat.mount(card.querySelector(role==='student'?'#studentMessagesList':'#workspaceChats'),{
       anonymous:role==='student',
+      media:ArounusChat.mediaApi(request, '/'+role+'/messages'),
       load:async showPreview=>{
         if(showPreview.initial)showPreview({rows:await request('/'+role+'/messages?summary=true')});
         const rows=await request('/'+role+'/messages');

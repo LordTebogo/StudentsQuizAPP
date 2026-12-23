@@ -72,6 +72,10 @@ class OfflineLibrary(context: Context) : SQLiteOpenHelper(context, "student_offl
         }
     }
 
+    fun remove(number: String, path: String) {
+        writableDatabase.delete("content", "student_number=? AND path=?", arrayOf(number, path))
+    }
+
     fun keepOnlyModule(number: String, module: String) {
         writableDatabase.delete("content", "student_number=? AND module_code<>? AND module_code<>''", arrayOf(number, module))
     }

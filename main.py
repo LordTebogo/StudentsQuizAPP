@@ -61,6 +61,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse, JSONResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.exception_handlers import http_exception_handler
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, inspect, text, and_, or_
@@ -101,6 +102,7 @@ from database import Base, SessionLocal, engine, get_db
 from app_traffic import create_traffic_router
 from market_safety import create_market_safety_router
 from room_listing_email import queue_room_email, deliver_room_emails, start_room_email_worker
+from direct_message_media import MEDIA_LABELS, expire_media_periodically, open_attachment, read_upload, visible_messages
 from models import (
     Answer,
     DirectMessage,
@@ -633,10 +635,13 @@ _API_DOCS_ENABLED = os.getenv("ENABLE_API_DOCS", "0").strip().lower() in {"1", "
 @asynccontextmanager
 async def app_lifespan(_app):
     stop, thread = start_room_email_worker(SessionLocal)
+    cleanup = asyncio.create_task(expire_media_periodically(SessionLocal))
     try:
         yield
     finally:
+        cleanup.cancel()
         stop.set()
+        await asyncio.gather(cleanup, return_exceptions=True)
         await asyncio.to_thread(thread.join, 12)
 
 # Interactive docs and the OpenAPI schema list every route, including the
@@ -5368,7 +5373,7 @@ def _message_dict(db: Session, message: DirectMessage, viewer_type: str = "", vi
     peer_type, peer_id = (message.recipient_type, message.recipient_id) if outgoing else (message.sender_type, message.sender_id)
     hidden_peer = anonymous and not outgoing
     review = viewer_type == "admin" and not outgoing and not incoming
-    return {"is_outgoing": outgoing, "peer_type": peer_type, "peer_id": None if hidden_peer else peer_id,
+    result = {"is_outgoing": outgoing, "peer_type": peer_type, "peer_id": None if hidden_peer else peer_id,
             "peer_name": (sender_name + " → " + _message_person(db, message.recipient_type, message.recipient_id)) if review else (_message_person(db, peer_type, peer_id) if not hidden_peer else "Anonymous student"),
             "peer_image_url": None if hidden_peer else _message_avatar(db, peer_type, peer_id),
             "sender_image_url": None if anonymous else _message_avatar(db, message.sender_type, message.sender_id),
@@ -5381,6 +5386,13 @@ def _message_dict(db: Session, message: DirectMessage, viewer_type: str = "", vi
             "content": message.content, "read_at": message.read_at,
             "unread": bool(message.read_at is None and incoming),
             "created_at": message.created_at}
+    if message.media and (outgoing or incoming):
+        result["media"] = {
+            "id": message.media.id,
+            "kind": message.media.kind,
+            "expires_at": message.media.expires_at,
+        }
+    return result
 
 
 def _market_message_aliases(db: Session, kind: str, person_id: int) -> set[tuple[str, int]]:
@@ -5525,7 +5537,7 @@ def _push_subscription_data(payload: PushSubscriptionCreate):
     return endpoint, json.dumps({"endpoint": endpoint, "keys": {key:payload.keys[key] for key in ("p256dh", "auth")}})
 
 
-def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[int], payload: DirectMessageCreate):
+def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[int], payload: DirectMessageCreate, media=None):
     recipient_type = payload.recipient_type.strip().lower()
     content = payload.content.strip()
     if recipient_type not in {"student", "lecturer", "landlord", "admin"} or not content or len(content) > 2000:
@@ -5548,6 +5560,9 @@ def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[in
                             recipient_id=recipient_id, content=content,
                             is_anonymous=bool(payload.is_anonymous and sender_type == "student"),
                             created_at=datetime.now(timezone.utc).isoformat())
+    if media is not None:
+        media.id = secrets.token_urlsafe(18)
+        message.media = media
     db.add(message); db.commit(); db.refresh(message)
     if sender_type == "landlord" or recipient_type == "landlord":
         _notify_market_message_by_push(db, recipient_type, recipient_id, message.id)
@@ -5556,7 +5571,8 @@ def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[in
             db,
             [recipient.id],
             "New Arounus message",
-            f"You have a new message from {_message_person(db, sender_type, sender_id)}.",
+            ("You have a new anonymous message." if message.is_anonymous
+             else f"You have a new message from {_message_person(db, sender_type, sender_id)}."),
             "/students",
             f"message-{message.id}",
         )
@@ -5564,7 +5580,7 @@ def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[in
 
 
 def _inbox(db: Session, kind: str, person_id: int, summary: bool = False):
-    rows = db.query(DirectMessage).filter(
+    rows = visible_messages(db).filter(
         ((DirectMessage.recipient_type == kind) & (DirectMessage.recipient_id == person_id)) |
         ((DirectMessage.sender_type == kind) & (DirectMessage.sender_id == person_id))
     ).order_by(DirectMessage.created_at.desc()).all()
@@ -5720,7 +5736,7 @@ def unsubscribe_market_notifications(payload: PushSubscriptionDelete, response: 
 def market_unread_messages(response: Response, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "private, no-store"
     aliases = _market_message_aliases(db, "landlord", landlord.id)
-    count = db.query(DirectMessage).filter(
+    count = visible_messages(db).filter(
         _message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, aliases),
         (DirectMessage.sender_type == "landlord") | (DirectMessage.recipient_type == "landlord"),
         DirectMessage.read_at.is_(None),
@@ -5785,7 +5801,7 @@ class MessageReadRequest(BaseModel):
 
 
 def _read_open_messages(db: Session, kind: str, person_id: int, payload: MessageReadRequest):
-    rows = db.query(DirectMessage).filter(DirectMessage.id.in_(payload.message_ids),
+    rows = visible_messages(db).filter(DirectMessage.id.in_(payload.message_ids),
         DirectMessage.recipient_type == kind, DirectMessage.recipient_id == person_id,
         DirectMessage.read_at.is_(None)).all()
     for row in rows:
@@ -5811,16 +5827,16 @@ def admin_read_messages(payload: MessageReadRequest, _pin_ok: bool = Depends(req
 
 @app.get("/student/messages/unread")
 def student_unread_messages(student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
-    return {"count": db.query(DirectMessage).filter(DirectMessage.recipient_type == "student", DirectMessage.recipient_id == student.id, DirectMessage.read_at.is_(None)).count()}
+    return {"count": visible_messages(db).filter(DirectMessage.recipient_type == "student", DirectMessage.recipient_id == student.id, DirectMessage.read_at.is_(None)).count()}
 
 
 @app.get("/lecturer/messages/unread")
 def lecturer_unread_messages(lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
-    return {"count": db.query(DirectMessage).filter(DirectMessage.recipient_type == "lecturer", DirectMessage.recipient_id == lecturer.id, DirectMessage.read_at.is_(None)).count()}
+    return {"count": visible_messages(db).filter(DirectMessage.recipient_type == "lecturer", DirectMessage.recipient_id == lecturer.id, DirectMessage.read_at.is_(None)).count()}
 
 
-@app.post("/student/messages")
-def student_send_message(payload: DirectMessageCreate, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+
+def _allow_student_direct_message(db, student, payload):
     recipient_type = payload.recipient_type.strip().lower()
     if recipient_type not in {"lecturer", "landlord", "admin"}:
         raise HTTPException(status_code=400, detail="Students can message an administrator, assigned lecturer or marketplace provider")
@@ -5829,13 +5845,72 @@ def student_send_message(payload: DirectMessageCreate, student: Student = Depend
         allowed = db.query(LecturerModule).filter(LecturerModule.lecturer_id == payload.recipient_id, LecturerModule.module_code.in_(student_codes)).first() if student_codes else None
         if not allowed:
             raise HTTPException(status_code=403, detail="You can message lecturers assigned to your modules only")
+
+
+def _allow_lecturer_direct_message(db, lecturer, payload):
+    recipient_type = payload.recipient_type.strip().lower()
+    if recipient_type not in {"student", "landlord", "admin"}:
+        raise HTTPException(status_code=400, detail="Choose a learner, marketplace provider or administrator")
+    if recipient_type == "student":
+        assigned = {item.module_code for item in lecturer.modules}
+        student_codes = {item.module_code for item in db.query(StudentModule).filter(StudentModule.student_id == payload.recipient_id).all()}
+        if not assigned.intersection(student_codes):
+            raise HTTPException(status_code=403, detail="You can message students enrolled in your modules only")
+
+
+def _allow_landlord_direct_message(db, landlord, payload):
+    recipient_type = payload.recipient_type.strip().lower()
+    if recipient_type not in {"student", "lecturer", "landlord"}:
+        raise HTTPException(status_code=400, detail="Choose an Arounus market contact")
+    if _market_message_aliases(db, recipient_type, payload.recipient_id) & _market_message_aliases(db, "landlord", landlord.id):
+        raise HTTPException(status_code=400, detail="Choose another account")
+
+
+def _register_direct_message_media_routes(prefix, role, account_dependency, authorize=None):
+    async def send_media(
+        request: Request, recipient_type: str, recipient_id: int, kind: str,
+        is_anonymous: bool = False, account=Depends(account_dependency), db: Session = Depends(get_db),
+    ):
+        media = await read_upload(request, kind)
+        payload = DirectMessageCreate(recipient_type=recipient_type, recipient_id=recipient_id,
+                                      content=MEDIA_LABELS[kind], is_anonymous=is_anonymous)
+
+        def save():
+            if authorize:
+                authorize(db, account, payload)
+            return _create_direct_message(db, role, None if role == "admin" else account.id, payload, media)
+
+        return await run_in_threadpool(save)
+
+    def play_media(media_id: str, account=Depends(account_dependency), db: Session = Depends(get_db)):
+        if role == "admin":
+            aliases = {("admin", None), ("admin", 0)}
+        elif role == "landlord":
+            aliases = _market_message_aliases(db, role, account.id)
+        else:
+            aliases = {(role, account.id)}
+        return open_attachment(db, media_id, aliases, market_only=role == "landlord")
+
+    app.add_api_route(prefix + "/media", send_media, methods=["POST"], name=role + "_send_message_media")
+    app.add_api_route(prefix + "/media/{media_id}/open", play_media, methods=["POST"], name=role + "_open_message_media")
+
+
+_register_direct_message_media_routes("/student/messages", "student", require_student_account, _allow_student_direct_message)
+_register_direct_message_media_routes("/lecturer/messages", "lecturer", require_lecturer_account, _allow_lecturer_direct_message)
+_register_direct_message_media_routes("/marketing/provider/messages", "landlord", require_landlord_account, _allow_landlord_direct_message)
+_register_direct_message_media_routes("/admin/messages", "admin", require_lecturer_pin)
+
+
+@app.post("/student/messages")
+def student_send_message(payload: DirectMessageCreate, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    _allow_student_direct_message(db, student, payload)
     return _create_direct_message(db, "student", student.id, payload)
 
 
 @app.get("/marketing/provider/messages")
 def provider_messages(summary: bool = False, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
     aliases = _market_message_aliases(db, "landlord", landlord.id)
-    rows = db.query(DirectMessage).filter(
+    rows = visible_messages(db).filter(
         or_(_message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, aliases), _message_identity_filter(DirectMessage.sender_type, DirectMessage.sender_id, aliases)),
         (DirectMessage.sender_type == "landlord") | (DirectMessage.recipient_type == "landlord"),
     ).order_by(DirectMessage.created_at.desc()).all()
@@ -5882,7 +5957,7 @@ def provider_messages(summary: bool = False, landlord: Landlord = Depends(requir
             linked = db.query(Landlord).filter((Landlord.linked_student_id if kind == "student" else Landlord.linked_lecturer_id) == person_id).first()
             if linked:
                 kind, person_id = "landlord", linked.id
-        viewer_type, viewer_id = (row.sender_type, row.sender_id) if outgoing else ("landlord", landlord.id)
+        viewer_type, viewer_id = (row.sender_type, row.sender_id) if outgoing else (row.recipient_type, row.recipient_id)
         result.append({**_message_dict(db, row, viewer_type, viewer_id), "is_outgoing": outgoing,
                        "unread": not outgoing and row.read_at is None,
                        "peer_type": kind, "peer_id": person_id,
@@ -5894,7 +5969,7 @@ def provider_messages(summary: bool = False, landlord: Landlord = Depends(requir
 @app.post("/marketing/provider/messages/read-items")
 def market_read_open_messages(payload: MessageReadRequest, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
     own = _market_message_aliases(db, "landlord", landlord.id)
-    rows = db.query(DirectMessage).filter(DirectMessage.id.in_(payload.message_ids),
+    rows = visible_messages(db).filter(DirectMessage.id.in_(payload.message_ids),
         _message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, own),
         or_(DirectMessage.sender_type == "landlord", DirectMessage.recipient_type == "landlord"),
         DirectMessage.read_at.is_(None)).all()
@@ -5910,7 +5985,7 @@ def market_mark_thread_read(payload: MessageBlockRequest, landlord: Landlord = D
         raise HTTPException(status_code=400, detail="Choose a conversation")
     own = _market_message_aliases(db, "landlord", landlord.id)
     peer = _market_message_aliases(db, payload.target_type, payload.target_id)
-    rows = db.query(DirectMessage).filter(
+    rows = visible_messages(db).filter(
         _message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, own),
         _message_identity_filter(DirectMessage.sender_type, DirectMessage.sender_id, peer),
         (DirectMessage.sender_type == "landlord") | (DirectMessage.recipient_type == "landlord"),
@@ -5924,7 +5999,7 @@ def market_mark_thread_read(payload: MessageBlockRequest, landlord: Landlord = D
 
 @app.post("/marketing/provider/messages/read/{student_id}")
 def provider_mark_thread_read(student_id: int, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
-    rows = db.query(DirectMessage).filter(DirectMessage.sender_type == "student", DirectMessage.sender_id == student_id,
+    rows = visible_messages(db).filter(DirectMessage.sender_type == "student", DirectMessage.sender_id == student_id,
         DirectMessage.recipient_type == "landlord", DirectMessage.recipient_id == landlord.id, DirectMessage.read_at.is_(None)).all()
     now = datetime.now(timezone.utc).isoformat()
     for row in rows:
@@ -5936,11 +6011,7 @@ def provider_mark_thread_read(student_id: int, landlord: Landlord = Depends(requ
 
 @app.post("/marketing/provider/messages")
 def provider_send_message(payload: DirectMessageCreate, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
-    recipient_type = payload.recipient_type.strip().lower()
-    if recipient_type not in {"student", "lecturer", "landlord"}:
-        raise HTTPException(status_code=400, detail="Choose an Arounus market contact")
-    if _market_message_aliases(db, recipient_type, payload.recipient_id) & _market_message_aliases(db, "landlord", landlord.id):
-        raise HTTPException(status_code=400, detail="Choose another account")
+    _allow_landlord_direct_message(db, landlord, payload)
     return _create_direct_message(db, "landlord", landlord.id, payload)
 
 
@@ -5952,7 +6023,7 @@ def provider_broadcast_message(payload: ProviderBroadcastMessage, landlord: Land
         raise HTTPException(status_code=400, detail="Enter a message of up to 2,000 characters")
     if payload.audience not in {"unread", "read", "selected"}:
         raise HTTPException(status_code=400, detail="Choose unread, read or selected contacts")
-    incoming = db.query(DirectMessage).filter(DirectMessage.sender_type == "student", DirectMessage.recipient_type == "landlord",
+    incoming = visible_messages(db).filter(DirectMessage.sender_type == "student", DirectMessage.recipient_type == "landlord",
         DirectMessage.recipient_id == landlord.id, DirectMessage.sender_id.is_not(None)).all()
     allowed = {}
     for message in incoming:
@@ -6019,14 +6090,7 @@ def student_unblock_message_account(payload: MessageBlockRequest, student: Stude
 
 @app.post("/lecturer/messages")
 def lecturer_send_message(payload: DirectMessageCreate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
-    recipient_type = payload.recipient_type.strip().lower()
-    if recipient_type not in {"student", "landlord", "admin"}:
-        raise HTTPException(status_code=400, detail="Choose a learner, marketplace provider or administrator")
-    if recipient_type == "student":
-        assigned = {item.module_code for item in lecturer.modules}
-        student_codes = {item.module_code for item in db.query(StudentModule).filter(StudentModule.student_id == payload.recipient_id).all()}
-        if not assigned.intersection(student_codes):
-            raise HTTPException(status_code=403, detail="You can message students enrolled in your modules only")
+    _allow_lecturer_direct_message(db, lecturer, payload)
     return _create_direct_message(db, "lecturer", lecturer.id, payload)
 
 
@@ -6049,7 +6113,7 @@ def lecturer_broadcast_message(payload: LecturerBroadcastMessage, lecturer: Lect
 
 @app.get("/admin/messages")
 def admin_messages(summary: bool = False, _pin_ok: bool = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
-    rows = [_message_dict(db, item, "admin", None) for item in db.query(DirectMessage).order_by(DirectMessage.created_at.desc()).all()]
+    rows = [_message_dict(db, item, "admin", None) for item in visible_messages(db).order_by(DirectMessage.created_at.desc()).all()]
     return _conversation_summaries(rows) if summary else rows
 
 
@@ -9762,9 +9826,9 @@ def _frontend_page(filename: str):
 @app.get("/students/android/download", include_in_schema=False)
 def download_student_android_app():
     return FileResponse(
-        os.path.join("static", "downloads", "Arounus-Student-1.3.apk"),
+        os.path.join("static", "downloads", "Arounus-Student-1.4.apk"),
         media_type="application/vnd.android.package-archive",
-        filename="Arounus-Student-1.3.apk",
+        filename="Arounus-Student-1.4.apk",
         headers={"Cache-Control": "no-store"},
     )
 

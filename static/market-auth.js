@@ -112,6 +112,7 @@
     const session=await ensureSignedIn();
     if(!session)return null;
     const response=await fetch(path,{...options,headers:{...options.headers,'X-Landlord-Token':session.market_token}});
+    if (response.ok && options.rawResponse) return response;
     const data=await response.json().catch(()=>({}));
     if(response.status===401&&retry){clearMarketSession();return request(path,options,false);}
     if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'The request could not be completed.');

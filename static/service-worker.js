@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v117";
+const OFFLINE_VERSION = "v118";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -11,7 +11,7 @@ const APP_SHELL = [
   "/static/student-library.js?v=16", "/static/tutor-workspace.js?v=3",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",
-  "/static/chat-ui.js?v=3", "/static/chat-ui.css?v=3", "/static/home-messaging.js?v=2",
+  "/static/chat-ui.js?v=4", "/static/chat-ui.css?v=4", "/static/home-messaging.js?v=3",
   "/static/market-notifications.js?v=1",
   "/static/room-availability.css?v=2",
   "/static/market-safety.css?v=1", "/static/market-safety.js?v=1",
@@ -27,7 +27,7 @@ const APP_SHELL = [
   "/about", "/static/about.css?v=3", "/static/about.js?v=3", "/static/images/founder-tebogo-manyubele.png",
   "/static/tutor-dashboard.css?v=1", "/static/tutor-dashboard.js?v=1",
   "/static/tutor-workspace.css?v=2", "/static/tutor-workspace.js?v=3",
-  "/static/experience.js?v=22", "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
+  "/static/experience.js?v=23", "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
   "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
   "/static/student-dashboard.css?v=1", "/static/student-dashboard.js?v=1", "/static/student-library.js?v=13",
   "/static/student-dashboard.css?v=2", "/static/student-dashboard.js?v=2", "/static/student-library.js?v=14",
@@ -41,7 +41,7 @@ const APP_SHELL = [
   "/static/experience.js?v=20", "/static/experience.js?v=18", "/static/experience.js?v=19", "/static/student-library.css?v=6", "/static/student-library.js?v=12", "/static/tutor-library.css?v=1", "/static/tutor-library.js?v=9", "/static/tutor-library.js?v=3", "/static/profile-menu.css?v=1", "/static/profile-menu.js?v=2", "/static/messages-page.css?v=2", "/static/messages-page.js?v=2", "/static/loading.js", "/static/pwa.js?v=18",
   "/static/module-names.js?v=3", "/static/student-module-enrollment.js?v=3", "/static/module-picker.css?v=1", "/static/module-picker.js?v=1", "/static/username-suggestion.js", "/static/student-messaging.js?v=2",
   "/static/lecturer-messaging.js?v=2", "/static/admin-messaging.js?v=2",
-  "/static/admin-market-ads.js?v=6", "/static/market-auth.js?v=1", "/static/market-sell.js?v=12", "/static/market-contact.js?v=4",
+  "/static/admin-market-ads.js?v=6", "/static/market-auth.js?v=5", "/static/market-sell.js?v=16", "/static/market-contact.js?v=4",
   "/static/market-metrics.js?v=56f1e17fc63f", "/static/video-access.js?v=5", "/static/media-url.js?v=1",
   "/static/lesson-insights.js", "/static/admin-finance.js?v=1", "/static/quiz-builder.js?v=17",
   "/static/quiz-import-template.csv", "/static/standard-quiz-template.json",
@@ -176,6 +176,12 @@ self.addEventListener("fetch", event => {
   if (request.method !== "GET") {
     if (url.origin !== self.location.origin) return;
     event.respondWith(fetch(request).catch(() => offlineJson("This action needs an internet connection. Your current page and unsaved entries are still available.")));
+    return;
+  }
+
+  if (request.mode !== "navigate" && url.origin === self.location.origin &&
+      /^(?:\/(?:student|lecturer|admin)|\/marketing\/provider)\/messages(?:\/unread)?$/.test(url.pathname)) {
+    event.respondWith(fetch(request, {cache:"no-store"}).catch(() => offlineJson("Connect to the internet to open messages.")));
     return;
   }
 

@@ -5,6 +5,12 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.widget.ImageView
+import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -27,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.UUID
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -46,6 +53,30 @@ class ClassroomActivity : Activity() {
     private lateinit var micButton: Button
     private lateinit var cameraButton: Button
     private var room: Room? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val voice by lazy {
+        ChatMedia(this, "https://arounus.com", {
+            getSharedPreferences("student", MODE_PRIVATE).getString("token", "").orEmpty()
+        }, ::status)
+    }
+    private val signals = ClassroomSignal(handler, ::handleSignal)
+    private var classroomCode = ""
+    private var peerId = ""
+    private var reconnectUntil = 0L
+    private var currentDeck = ""
+    private var slideVersion = 0
+    private lateinit var slides: LinearLayout
+    private lateinit var reconnect: TextView
+    private val receivedEvents = linkedSetOf<String>()
+    private val graceClock = object : Runnable {
+        override fun run() {
+            if (!::reconnect.isInitialized || reconnectUntil == 0L) return
+            val seconds = ((reconnectUntil - SystemClock.elapsedRealtime() + 999) / 1000).coerceAtLeast(0)
+            reconnect.text = if (seconds > 0) "Tutor reconnecting · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+                else "Waiting for the tutor to reconnect…"
+            if (seconds > 0) handler.postDelayed(this, 250)
+        }
+    }
     private var connecting = false
     private var microphoneOn = false
     private var cameraOn = false
@@ -70,6 +101,7 @@ class ClassroomActivity : Activity() {
         window.statusBarColor = background; window.navigationBarColor = background
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(this@ClassroomActivity.background); setPadding(dp(16), dp(12), dp(16), dp(16)) }
         setContentView(root)
+        applyLearnerInsets(window, root)
         showJoin()
     }
 
@@ -101,9 +133,13 @@ class ClassroomActivity : Activity() {
                 val access = withContext(Dispatchers.IO) { fetchAccess(roomCode) }
                 val call = LiveKit.create(applicationContext)
                 room = call
-                launch { call.events.collect { event -> handleEvent(event) } }
+                launch { call.events.collect { event -> if (room === call) handleEvent(event) } }
                 call.connect(access.getString("url"), access.getString("token"))
+                classroomCode = roomCode
+                receivedEvents.clear()
                 showCall(roomCode)
+                val session = getSharedPreferences("student", MODE_PRIVATE).getString("token", "").orEmpty()
+                signals.start(roomCode, session)
                 if (withMedia) {
                     microphoneOn = call.localParticipant.setMicrophoneEnabled(true)
                     cameraOn = call.localParticipant.setCameraEnabled(true)
@@ -111,8 +147,7 @@ class ClassroomActivity : Activity() {
                 }
                 refreshVideos()
             } catch (error: Exception) {
-                room?.disconnect(); room = null
-                if (::notice.isInitialized) status(error.message ?: "Could not join the classroom.")
+                endCall(error.message ?: "Could not join the classroom.")
             } finally { connecting = false }
         }
     }
@@ -121,7 +156,7 @@ class ClassroomActivity : Activity() {
         val studentToken = getSharedPreferences("student", MODE_PRIVATE).getString("token", "").orEmpty()
         if (studentToken.isBlank()) throw IllegalStateException("Sign in again to join a classroom.")
         val connection = (URL("https://arounus.com/live/token").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"; doOutput = true; connectTimeout = 15000; readTimeout = 15000
+            requestMethod = "POST"; doOutput = true; connectTimeout = 15000; readTimeout = 15000; instanceFollowRedirects = false
             setRequestProperty("X-Student-Token", studentToken)
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
         }
@@ -136,24 +171,43 @@ class ClassroomActivity : Activity() {
 
     private fun showCall(roomCode: String) {
         root.removeAllViews()
-        val header = row(); header.addView(label("Room $roomCode", 22f), LinearLayout.LayoutParams(0, -2, 1f))
+        val title = intent.getStringExtra("class_name").orEmpty().ifBlank { "Live classroom" }
+        val header = row(); header.addView(label(title, 22f), LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(button("Leave") { finish() }); root.addView(header)
+        voice.resume()
         notice = label("Connected").apply { setTextColor(accent) }; root.addView(notice)
+        reconnect = label("", 15f).apply { setTextColor(Color.rgb(255, 218, 153)); visibility = View.GONE }
+        root.addView(reconnect)
         val scroll = ScrollView(this)
+        val stage = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        slides = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         videos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(videos); root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        stage.addView(slides); stage.addView(videos)
+        scroll.addView(stage); root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val controls = row()
         micButton = button("") { toggleMic() }; controls.addView(micButton, LinearLayout.LayoutParams(0, -2, 1f))
         cameraButton = button("") { toggleCamera() }; controls.addView(cameraButton, LinearLayout.LayoutParams(0, -2, 1f))
         controls.addView(button("✋") { toggleHand() }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(controls); updateControls()
-        root.addView(button("React to the lesson") { chooseReaction() })
+        val classroomActions = row()
+        classroomActions.addView(button("React") { chooseReaction() }, LinearLayout.LayoutParams(0, -2, 1f))
+        classroomActions.addView(button("Attendees") { showAttendees() }, LinearLayout.LayoutParams(0, -2, 1f))
+        classroomActions.addView(button("Share") {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "https://arounus.com/live?room=$roomCode")
+            }, "Share classroom link"))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(classroomActions)
         root.addView(label("Class chat", 19f))
         val chatScroll = ScrollView(this)
         chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         chatScroll.addView(chat); root.addView(chatScroll, LinearLayout.LayoutParams(-1, dp(130)))
         val composer = row(); chatInput = field("Message your class")
         composer.addView(chatInput, LinearLayout.LayoutParams(0, -2, 1f)); composer.addView(button("Send") { sendChat() })
+        root.addView(button("Send a voice note") {
+            if (peerId.isBlank()) status("Wait for the classroom connection.")
+            else voice.recordClassroom(classroomCode, peerId, ::showVoiceNote)
+        })
         root.addView(composer)
     }
 
@@ -175,30 +229,151 @@ class ClassroomActivity : Activity() {
         }
         scope.launch { try { val next = !cameraOn; if (call.localParticipant.setCameraEnabled(next)) cameraOn = next; updateControls(); refreshVideos() } catch (e: Exception) { status(e.message ?: "Camera unavailable") } }
     }
+
+    private fun showAttendees() {
+        val call = room ?: return
+        val names = listOf("You") + call.remoteParticipants.values.map { it.name ?: "Classmate" }.sorted()
+        AlertDialog.Builder(this).setTitle("Attendees (${names.size})")
+            .setItems(names.toTypedArray(), null).setPositiveButton("Done", null).show()
+    }
+
+    private fun showGrace(event: JSONObject?) {
+        handler.removeCallbacks(graceClock)
+        reconnectUntil = if (event == null) 0 else SystemClock.elapsedRealtime() + event.optInt("seconds").coerceIn(0, 3600) * 1000L
+        if (!::reconnect.isInitialized) return
+        reconnect.visibility = if (event == null) View.GONE else View.VISIBLE
+        if (event != null) graceClock.run()
+    }
+
+    private fun handleSignal(event: JSONObject) {
+        if (room == null) return
+        when (event.optString("type")) {
+            "welcome" -> {
+                peerId = event.optString("selfId")
+                showGrace(event.optJSONObject("tutorGrace"))
+                event.optJSONObject("presentation")?.let(::displaySlide) ?: clearSlides()
+                event.optJSONArray("voiceNotes").objects().forEach(::showVoiceNote)
+            }
+            "tutor-reconnecting" -> showGrace(event)
+            "tutor-reconnected" -> {
+                showGrace(null)
+                status("The tutor has reconnected.")
+                event.optJSONObject("presentation")?.let(::displaySlide)
+            }
+            "room-ended", "error" -> endCall(event.optString("message", "This classroom has ended."))
+            "voice-note" -> showVoiceNote(event)
+            "presentation-state", "presentation-page" -> displaySlide(event)
+            "presentation-stop" -> if (event.optString("deck_id") == currentDeck) clearSlides()
+            "reaction", "chat", "hand-raise" -> receiveEvent(event, event.optString("name", "Classmate"))
+        }
+    }
+
+    private fun displaySlide(event: JSONObject) {
+        if (!::slides.isInitialized) return
+        val deck = event.optString("deck_id")
+        val page = event.optInt("page")
+        if (!deck.matches(Regex("[A-Za-z0-9_-]{16,64}")) || page !in 1..500) return
+        if (event.optString("type") == "presentation-page" && deck != currentDeck) return
+        currentDeck = deck
+        val version = ++slideVersion
+        slides.removeAllViews()
+        slides.addView(label(event.optString("title").ifBlank { "Tutor’s presentation" } + " · Slide $page", 17f))
+        val preview = ImageView(this).apply {
+            adjustViewBounds = true; maxHeight = dp(280); contentDescription = "Tutor’s slide $page"
+        }
+        slides.addView(preview, LinearLayout.LayoutParams(-1, -2))
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    val connection = URL("https://arounus.com/live/slides/$deck/$page").openConnection() as HttpURLConnection
+                    try {
+                        connection.connectTimeout = 12000; connection.readTimeout = 12000
+                        connection.instanceFollowRedirects = false
+                        connection.inputStream.use { BitmapFactory.decodeStream(it) }
+                    } finally { connection.disconnect() }
+                }.getOrNull()
+            }
+            if (version != slideVersion || room == null) { bitmap?.recycle(); return@launch }
+            if (bitmap == null) slides.addView(label("This slide could not load.")) else {
+                preview.setImageBitmap(bitmap)
+                preview.setOnClickListener {
+                    val enlarged = ImageView(this@ClassroomActivity).apply { adjustViewBounds = true; setImageBitmap(bitmap); contentDescription = preview.contentDescription }
+                    AlertDialog.Builder(this@ClassroomActivity).setView(enlarged).setPositiveButton("Close", null).show()
+                }
+            }
+        }
+    }
+
+    private fun showVoiceNote(note: JSONObject) {
+        val id = note.optString("id")
+        if (!id.matches(Regex("[0-9a-f]{32}")) || !receivedEvents.add(id) || !::chat.isInitialized) return
+        val author = note.optString("name", "Classmate")
+        chat.addView(button("Play voice note · $author") {
+            if (peerId.isBlank()) status("Wait for the classroom connection.")
+            else voice.playClassroom(classroomCode, peerId, id)
+        })
+    }
+
+    private fun clearSlides() {
+        slideVersion++
+        currentDeck = ""
+        if (::slides.isInitialized) slides.removeAllViews()
+    }
+
+    private fun endCall(reason: String) {
+        val call = room
+        room = null
+        signals.stop()
+        voice.pause()
+        showGrace(null)
+        clearSlides()
+        clearVideos()
+        call?.disconnect()
+        classroomCode = ""; peerId = ""; cameraOn = false; microphoneOn = false; handRaised = false
+        showJoin()
+        status(reason)
+    }
+
+    private suspend fun broadcast(event: JSONObject, topic: String): Boolean {
+        val sent = peerId.isNotEmpty() && signals.send(event)
+        val liveKit = runCatching { room?.localParticipant?.publishData(event.toString().toByteArray(Charsets.UTF_8), topic = topic) }.getOrNull()
+        return sent || liveKit?.isSuccess == true
+    }
+
+    private fun receiveEvent(event: JSONObject, name: String) {
+        val id = event.optString("id")
+        if (id.isNotBlank() && !receivedEvents.add(id)) return
+        if (receivedEvents.size > 350) receivedEvents.remove(receivedEvents.first())
+        when (event.optString("type")) {
+            "chat" -> appendChat(name, event.optString("text").take(500))
+            "hand-raise" -> appendChat(name, if (event.optBoolean("raised")) "raised a hand" else "lowered a hand")
+            "reaction" -> appendChat(name, "reacted ${event.optString("code")}")
+            "recording-notice" -> appendChat("Classroom", event.optString("text"))
+        }
+    }
+
     private fun toggleHand() {
         handRaised = !handRaised
-        val data = JSONObject().put("type", "hand-raise").put("raised", handRaised).put("id", "android-hand-${System.currentTimeMillis()}")
-        scope.launch { room?.localParticipant?.publishData(data.toString().toByteArray(), topic = "classroom-event")?.onFailure { status("Could not send hand raise.") } }
+        val data = JSONObject().put("type", "hand-raise").put("raised", handRaised).put("id", UUID.randomUUID().toString())
+        scope.launch { if (!broadcast(data, "classroom-event")) status("Could not send hand raise.") }
         status(if (handRaised) "Your hand is raised" else "Your hand is lowered")
     }
     private fun chooseReaction() {
         val reactions = listOf("👍 Like" to "like", "❤️ Love" to "love", "😄 Happy" to "happy", "😂 Laugh" to "laugh", "😮 Wow" to "wow", "😢 Sad" to "sad")
         AlertDialog.Builder(this).setTitle("React to the lesson")
             .setItems(reactions.map { it.first }.toTypedArray()) { _, index ->
-                val data = JSONObject().put("type", "reaction").put("code", reactions[index].second).put("id", "android-reaction-${System.currentTimeMillis()}")
+                val data = JSONObject().put("type", "reaction").put("code", reactions[index].second).put("id", UUID.randomUUID().toString())
                 scope.launch {
-                    val result = room?.localParticipant?.publishData(data.toString().toByteArray(), topic = "classroom-event")
-                    if (result?.isSuccess == true) appendChat("You", reactions[index].first)
+                    if (broadcast(data, "classroom-event")) appendChat("You", reactions[index].first)
                     else status("Could not send reaction.")
                 }
             }.show()
     }
     private fun sendChat() {
-        val text = chatInput.text.toString().trim(); if (text.isEmpty()) return
-        val data = JSONObject().put("type", "chat").put("text", text).put("id", "android-chat-${System.currentTimeMillis()}")
+        val text = chatInput.text.toString().trim().take(500); if (text.isEmpty()) return
+        val data = JSONObject().put("type", "chat").put("text", text).put("id", UUID.randomUUID().toString())
         scope.launch {
-            val result = room?.localParticipant?.publishData(data.toString().toByteArray(), topic = "class-chat")
-            if (result?.isSuccess == true) { appendChat("You", text); chatInput.setText("") } else status("Message could not reach the class.")
+            if (broadcast(data, "class-chat")) { appendChat("You", text); chatInput.setText("") } else status("Message could not reach the class.")
         }
     }
     private fun appendChat(sender: String, text: String) { if (::chat.isInitialized) chat.addView(label("$sender: $text", 14f)) }
@@ -208,15 +383,12 @@ class ClassroomActivity : Activity() {
             is RoomEvent.DataReceived -> {
                 try {
                     val data = JSONObject(event.data.toString(Charsets.UTF_8))
-                    when (data.optString("type")) {
-                        "chat" -> appendChat(event.participant?.name ?: "Classmate", data.optString("text"))
-                        "hand-raise" -> appendChat(event.participant?.name ?: "Classmate", if (data.optBoolean("raised")) "raised a hand" else "lowered a hand")
-                        "reaction" -> appendChat(event.participant?.name ?: "Classmate", "reacted ${data.optString("code")}")
-                        "recording-notice" -> appendChat("Classroom", data.optString("text"))
-                    }
+                    receiveEvent(data, event.participant?.name ?: "Classmate")
                 } catch (_: Exception) { }
             }
-            is RoomEvent.Disconnected -> { status("Classroom disconnected."); clearVideos() }
+            is RoomEvent.Reconnecting -> status("Reconnecting your video call…")
+            is RoomEvent.Reconnected -> status("Connected")
+            is RoomEvent.Disconnected -> if (room != null) endCall("Classroom disconnected. Join again when your connection returns.")
             else -> Unit
         }
     }
@@ -243,5 +415,22 @@ class ClassroomActivity : Activity() {
         videoViews.forEach { (track, renderer) -> track.removeRenderer(renderer); renderer.release() }
         videoViews.clear(); if (::videos.isInitialized) videos.removeAllViews()
     }
-    override fun onDestroy() { clearVideos(); room?.disconnect(); scope.cancel(); super.onDestroy() }
+    override fun onResume() { super.onResume(); voice.resume() }
+    override fun onPause() { voice.pause(); super.onPause() }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        voice.permissionResult(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+    }
+
+    override fun onDestroy() {
+        signals.destroy()
+        handler.removeCallbacks(graceClock)
+        clearSlides()
+        clearVideos()
+        val call = room
+        room = null
+        call?.disconnect()
+        scope.cancel()
+        super.onDestroy()
+    }
 }

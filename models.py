@@ -16,6 +16,7 @@ reads whatever URL the API gives it — need minimal changes.
 """
 
 from sqlalchemy import (
+    BigInteger, LargeBinary,
     Boolean,
     CheckConstraint,
     Column,
@@ -27,7 +28,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, deferred
 
 from database import Base
 
@@ -177,6 +178,20 @@ class DirectMessage(Base):
     is_anonymous = Column(Boolean, nullable=False, default=False)
     read_at = Column(String)
     created_at = Column(String, nullable=False)
+
+    media = relationship("DirectMessageMedia", uselist=False, lazy="joined", cascade="all, delete-orphan")
+
+
+class DirectMessageMedia(Base):
+    """Inbox queries fetch attachment metadata without loading the binary column."""
+    __tablename__ = "direct_message_media"
+
+    id = Column(String(40), primary_key=True)
+    message_id = Column(Integer, ForeignKey("direct_messages.id", ondelete="CASCADE"), nullable=False, unique=True)
+    kind = Column(String(12), nullable=False)
+    mime_type = Column(String(40), nullable=False)
+    expires_at = Column(BigInteger, index=True)
+    data = deferred(Column(LargeBinary, nullable=False))
 
 
 class PushSubscription(Base):

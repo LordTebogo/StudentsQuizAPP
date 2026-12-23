@@ -25,6 +25,8 @@ import android.text.Editable
 import android.text.TextWatcher
 import org.json.JSONArray
 import org.json.JSONObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -44,6 +46,18 @@ class MainActivity : Activity() {
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
     private lateinit var chatComposer: LinearLayout
+    private val chatMedia by lazy {
+        ChatMedia(this, base, { refreshSessionIfNeeded(); token }, ::message)
+    }
+    private var chatForeground = false
+    private var activeLessonPlayer: VideoView? = null
+    private var saveWrittenDraft: (() -> Unit)? = null
+    private var scriptExport: Pair<String, String>? = null
+    private val profileClient by lazy { okhttp3.OkHttpClient.Builder().followRedirects(false).build() }
+    private var profilePhotoPicker: ((Uri) -> Unit)? = null
+    private val navTabs = mutableMapOf<String, LinearLayout>()
+    private var unreadNav = 0
+    private val chatDrafts = mutableMapOf<String, Pair<String, Boolean>>()
     private lateinit var pageTitle: TextView
     private lateinit var menuIcon: TextView
     private lateinit var searchIcon: TextView
@@ -94,9 +108,9 @@ class MainActivity : Activity() {
         this.text = value; textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD)
     }
     private fun margin(top: Int = 0, bottom: Int = 0): LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
-    private fun card(): LinearLayout = LinearLayout(this).apply {
+    private fun card(container: LinearLayout = body): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18)); background = shape(panel, 20, stroke)
-        body.addView(this, margin(12, 0))
+        container.addView(this, margin(12, 0))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -143,6 +157,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        chatForeground = true
+        chatMedia.resume()
         sessionHandler.removeCallbacks(sessionHeartbeat)
         sessionHandler.post(sessionHeartbeat)
         syncOnOpen()
@@ -151,6 +167,10 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        chatForeground = false
+        activeLessonPlayer?.pause()
+        saveWrittenDraft?.invoke()
+        chatMedia.pause()
         sessionHandler.removeCallbacks(sessionHeartbeat)
         super.onPause()
     }
@@ -201,19 +221,24 @@ class MainActivity : Activity() {
         bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(8), dp(8), dp(10)); background = shape(panel, 20, stroke) }
         chatComposer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setPadding(dp(12), dp(8), dp(12), dp(10)); background = shape(panel, 18, stroke) }
         root.addView(chatComposer)
-        val destinations = listOf("Home" to "⌂", "Lessons" to "▶", "Chats" to "✉", "Market" to "↗")
+
+        val destinations = listOf("Overview" to "⌂", "Modules" to "▤", "Lessons" to "▶", "Messages" to "✉")
         destinations.forEach { (label, symbol) ->
-            val tab = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4)) }
-            tab.addView(text(symbol, 22f, cyan, true).apply { gravity = Gravity.CENTER })
-            tab.addView(text(label, 10f, muted).apply { gravity = Gravity.CENTER })
+            val tab = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4))
+                isFocusable = true
+            }
+            tab.addView(text(symbol, 21f, cyan, true).apply { gravity = Gravity.CENTER })
+            tab.addView(text(label, 11f, muted).apply { gravity = Gravity.CENTER })
             tab.setOnClickListener {
                 when (label) {
-                    "Home" -> showHome()
+                    "Overview" -> showHome()
+                    "Modules" -> showQuizModules()
                     "Lessons" -> showLessons()
-                    "Chats" -> showMessages()
-                    "Market" -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(base)))
+                    "Messages" -> showMessages()
                 }
             }
+            navTabs[label] = tab
             bottomBar.addView(tab, LinearLayout.LayoutParams(0, dp(55), 1f))
         }
         root.addView(bottomBar)
@@ -221,13 +246,54 @@ class MainActivity : Activity() {
         drawerLayer = FrameLayout(this).apply { visibility = View.GONE }
         frame.addView(drawerLayer, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
+        applyLearnerInsets(window, frame)
+    }
+
+    private fun updateNavigation() {
+        val key = currentRoute?.key.orEmpty()
+        val active = when {
+            key.startsWith("lesson") -> "Lessons"
+            key.startsWith("module") || key.startsWith("quiz") -> "Modules"
+            key == "messages" || key == "contacts" || key.startsWith("conversation") -> "Messages"
+            else -> "Overview"
+        }
+        navTabs.forEach { (label, tab) ->
+            val selected = label == active
+            tab.isSelected = selected
+            tab.background = if (selected) shape(chatSurface, 12, chatLine) else null
+            val caption = tab.getChildAt(1) as TextView
+            caption.text = if (label == "Messages" && unreadNav > 0) "Messages · $unreadNav" else label
+            caption.setTextColor(if (selected) chatLime else muted)
+            tab.contentDescription = if (label == "Messages" && unreadNav > 0) "Messages, $unreadNav unread" else label
+        }
     }
 
     private fun closeDrawer() { drawerLayer.visibility = View.GONE; drawerLayer.removeAllViews() }
-    private fun openClassroom() {
-        if (offlineSession) { message("Connect to the internet to join a live classroom."); return }
-        startActivity(Intent(this, ClassroomActivity::class.java))
+    private fun openClassroom(module: String? = null, tutorId: Int? = null) {
+        enterRoute("live:${module.orEmpty()}:${tutorId ?: 0}") { openClassroom(module, tutorId) }
+        heading("Live classrooms")
+        if (offlineSession) { line("Connect to join a live classroom."); return }
+        secondaryButton("Enter a room code") { startActivity(Intent(this, ClassroomActivity::class.java)) }
+        secondaryButton("Refresh active classrooms") { openClassroom(module, tutorId) }
+        val path = "/student/live-classrooms" + if (module == null) "" else
+            "/${Uri.encode(module)}" + if (tutorId == null) "" else "/$tutorId"
+        request(path) { data ->
+            val rooms = listOfNotNull(data.optJSONObject("selected")) +
+                data.optJSONArray(if (module == null) "sessions" else "alternatives").objects()
+            if (rooms.isEmpty()) line("No tutors are live for your modules right now.")
+            rooms.forEach { session ->
+                val code = session.optString("room")
+                if (code.matches(Regex("[A-Z0-9_-]{4,32}"))) {
+                    val name = session.optString("module_name", session.optString("module_code"))
+                    featureCard("●", name, "${session.optString("tutor_name", "Tutor")} · Live classroom") {
+                        startActivity(Intent(this, ClassroomActivity::class.java)
+                            .putExtra("room_code", code).putExtra("class_name", name))
+                    }
+                }
+            }
+        }
     }
+
     private fun openDrawer() {
         if (!signedIn()) return
         drawerLayer.removeAllViews()
@@ -249,20 +315,26 @@ class MainActivity : Activity() {
         entry("✦", "My results") { showResults(getSharedPreferences("student", MODE_PRIVATE).getString("student_number", "") ?: "") }
         entry("◉", "Community posts") { showPosts() }
         entry("✉", "Messages") { showMessages() }
+        entry("↗", "Market") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(base))) }
         entry("◉", "Live classrooms") { openClassroom() }
         entry("★", "Premium video") { showPremium() }
         entry("▧", "Compress media") { startActivity(Intent(this, MediaToolActivity::class.java)) }
         if (offlineSession) entry("↻", "Sign in to sync") { showLogin() }
         entry("◇", "Request account deletion") { showDeletionRequest() }
-        entry("↪", "Sign out") { unregisterNotifications(); token = ""; getSharedPreferences("student", MODE_PRIVATE).edit().clear().apply(); showLogin() }
+        entry("↪", "Sign out") { unregisterNotifications(); chatDrafts.clear(); unreadNav = 0; token = ""; getSharedPreferences("student", MODE_PRIVATE).edit().clear().apply(); showLogin() }
         drawerLayer.visibility = View.VISIBLE
     }
 
     private fun heading(value: String) {
+        activeLessonPlayer?.stopPlayback()
+        activeLessonPlayer = null
+        saveWrittenDraft?.invoke()
+        saveWrittenDraft = null
         screenVersion++; body.removeAllViews(); message("")
         val auth = !signedIn()
         topBar.visibility = if (auth) View.GONE else View.VISIBLE
         bottomBar.visibility = if (auth) View.GONE else View.VISIBLE
+        updateNavigation()
         chatComposer.visibility = View.GONE
         chatComposer.removeAllViews()
         pageScroll.setBackgroundColor(baseBlue)
@@ -319,7 +391,24 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        chatMedia.permissionResult(requestCode, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         if (requestCode == 11 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ensureNotifications()
+    }
+
+    @Deprecated("Receives the documented Android document picker result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        chatMedia.activityResult(requestCode, resultCode, data)
+        if (requestCode == 73) {
+            val callback = profilePhotoPicker
+            profilePhotoPicker = null
+            if (resultCode == RESULT_OK) data?.data?.let { callback?.invoke(it) }
+        }
+        if (requestCode == 72) {
+            val export = scriptExport
+            scriptExport = null
+            if (resultCode == RESULT_OK && export != null) data?.data?.let { saveScript(export, it) }
+        }
     }
 
     private fun unregisterNotifications() {
@@ -363,8 +452,8 @@ class MainActivity : Activity() {
         view.addView(text(title, 20f, ink, true).apply { gravity = Gravity.CENTER }, margin(12, 4))
         view.addView(text(detail, 15f, muted).apply { gravity = Gravity.CENTER })
     }
-    private fun featureCard(symbol: String, title: String, detail: String, action: () -> Unit) {
-        val view = card().apply { setOnClickListener { action() }; isClickable = true }
+    private fun featureCard(symbol: String, title: String, detail: String, container: LinearLayout = body, action: () -> Unit) {
+        val view = card(container).apply { setOnClickListener { action() }; isFocusable = true }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         row.addView(text(symbol, 23f, cyan, true).apply { gravity = Gravity.CENTER; background = shape(Color.rgb(27, 63, 79), 14) }, LinearLayout.LayoutParams(dp(48), dp(48)))
         val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
@@ -376,62 +465,53 @@ class MainActivity : Activity() {
         if (!signedIn()) return
         enterRoute("search") { showSearch() }
         heading("Search learning")
-        val input = field("Search module, topic, or title")
+        val input = field("Search a subject, topic or title")
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(results, margin(12, 0))
-        results.addView(text("Loading your learning library…", 15f, muted))
-        request("/student/quiz-modules") { moduleData ->
-            val modules = moduleData.optJSONArray("items") ?: JSONArray()
-            val assigned = (0 until modules.length()).map { modules.optJSONObject(it)?.optString("module_code") ?: "" }.toSet()
-            val quizPath = "/student/quizzes/by-module/${Uri.encode(activeModule.ifBlank { assigned.firstOrNull().orEmpty() })}"
-            request(quizPath) { quizData ->
-                val quizzes = quizData.optJSONArray("items") ?: JSONArray()
-                request("/student/lessons") { lessonData ->
-                    val lessons = lessonData.optJSONArray("items") ?: JSONArray()
-                    fun render(term: String) {
-                        results.removeAllViews()
-                        if (term.isBlank()) { results.addView(text("Type a module, topic, or quiz title.", 15f, muted)); return }
-                        var matches = 0
-                        fun hit(title: String, detail: String, action: () -> Unit) {
-                            if (matches >= 30) return
-                            val row = LinearLayout(this).apply {
-                                orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14))
-                                background = shape(panel, 16, stroke); setOnClickListener { action() }
-                            }
-                            row.addView(text(title, 16f, ink, true)); row.addView(text(detail, 13f, muted), margin(4, 0))
-                            results.addView(row, margin(8, 0)); matches++
-                        }
-                        for (i in 0 until modules.length()) {
-                            val item = modules.optJSONObject(i) ?: continue
-                            val code = item.optString("module_code")
-                            val name = item.optString("module_name", code)
-                            if ("$code $name".contains(term, true)) hit(name, "Module · $code") { showQuizzes(code) }
-                        }
-                        for (i in 0 until quizzes.length()) {
-                            val item = quizzes.optJSONObject(i) ?: continue
-                            val code = item.optString("module_code")
-                            if (code !in assigned) continue
-                            val title = item.optString("title")
-                            if (title.isBlank()) continue
-                            if ("$title ${item.optString("topic")} $code".contains(term, true)) hit(title, "Quiz · $code · ${item.optString("topic")}") { showQuiz(item.optInt("id")) }
-                        }
-                        for (i in 0 until lessons.length()) {
-                            val item = lessons.optJSONObject(i) ?: continue
-                            val title = item.optString("title")
-                            if ("$title ${item.optString("topic")} ${item.optString("module_code")}".contains(term, true)) hit(title, "Lesson · ${item.optString("module_code")} · ${item.optString("topic")}") { showLesson(item.optInt("id")) }
-                        }
-                        if (matches == 0) results.addView(text("No match. Try another module, topic, or title.", 15f, muted))
-                    }
-                    input.addTextChangedListener(object : TextWatcher {
-                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render(s?.toString()?.trim() ?: "") }
-                        override fun afterTextChanged(s: Editable?) {}
-                    })
-                    render(input.text.toString().trim())
-                }
+        request("/student/quiz-modules") { data ->
+            val modules = data.optJSONArray("items").objects().filter {
+                !offlineSession || it.optString("module_code") == activeModule
             }
+            fun render(query: String) {
+                results.removeAllViews()
+                if (query.isBlank()) {
+                    results.addView(text(if (offlineSession) "Search your saved module." else "Search all your enrolled modules.", 15f, muted))
+                    return
+                }
+                var matches = 0
+                fun hit(title: String, detail: String, action: () -> Unit) {
+                    if (matches < 50) { featureCard("›", title, detail, results, action); matches++ }
+                }
+                for (module in modules) {
+                    val code = module.optString("module_code")
+                    val name = module.optString("module_name", code)
+                    if (learnerSearchMatches(query, code, name)) hit(name, code) { showModuleContent(code) }
+                    for (item in module.optJSONArray("search_items").objects()) {
+                        val id = item.optInt("id")
+                        val title = item.optString("title")
+                        val type = item.optString("type", "quiz")
+                        val topic = item.optString("topic")
+                        val label = assessmentLabel(type)
+                        val route = if (type == "lesson") "/student/lesson/$id" else "/student/quiz/$id"
+                        if (id > 0 && title.isNotBlank() && learnerSearchMatches(query, title, topic, code, name, type, label) &&
+                            (!offlineSession || offlineLibrary.get(studentNumber(), route) != null)) {
+                            hit(title, listOf(label, name, topic).filter(String::isNotBlank).joinToString(" · ")) {
+                                if (type == "lesson") showLesson(id) else showQuiz(id)
+                            }
+                        }
+                    }
+                }
+                if (matches == 0) results.addView(text("No matching learning material.", 15f, muted))
+            }
+            input.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render(s?.toString().orEmpty())
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+            render(input.text.toString())
         }
     }
+
     private fun showLogin() {
         offlineSession = false
         enterRoute("login") { showLogin() }
@@ -520,24 +600,84 @@ class MainActivity : Activity() {
     private fun showHome() {
         if (!signedIn()) { showLogin(); return }
         enterRoute("home") { showHome() }
-        heading("Dashboard")
-        fun display(data: JSONObject) {
+        heading("Learning")
+        fun display(profile: JSONObject) {
+            val number = profile.optString("student_number")
+            val name = profile.optString("full_name").ifBlank { "Student" }
             getSharedPreferences("student", MODE_PRIVATE).edit()
-                .putString("student_number", data.optString("student_number"))
-                .putString("full_name", data.optString("full_name")).apply()
-            if (offlineSession) line("Offline library · Connect to sync new learning material")
-            body.addView(text("Choose where to continue", 16f, muted), margin(4, 16))
-            featureCard("▦", "My modules", "Browse tutors, quizzes, and lessons") { showQuizModules() }
-            featureCard("◇", "Quizzes", "New quizzes appear when tutors publish them") { showQuizModules() }
-            featureCard("▶", "Lessons", "Videos and learning materials") { showLessons() }
-            featureCard("✉", "Messages", "Connect with tutors and admin") { showMessages() }
-            featureCard("◉", "Live classrooms", "Join a tutor's room with a code") { openClassroom() }
-            featureCard("★", "Premium video", "Check your video access and plans") { showPremium() }
-            featureCard("▧", "Compress media", "Make pictures and videos smaller on this device") { startActivity(Intent(this, MediaToolActivity::class.java)) }
-            featureCard("◎", "My results", "Track your progress") { showResults(data.optString("student_number")) }
+                .putString("student_number", number).putString("full_name", name).apply()
+            if (!offlineSession && profile.has("module_selection_completed") && !profile.optBoolean("module_selection_completed")) {
+                showModules(); return
+            }
+            if (!offlineSession) learnerFetch("/student/messages/unread") { value ->
+                unreadNav = value?.optInt("count") ?: unreadNav
+                updateNavigation()
+            }
+            val hero = card().apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(chatDark, Color.rgb(73, 50, 129)))
+                    .apply { cornerRadius = dp(24).toFloat() }
+            }
+            hero.addView(text("Hi, ${name.trim().substringBefore(' ')}", 30f, Color.WHITE, true))
+            val progress = text(if (offlineSession) "Saved learning is available offline." else "Loading your progress…", 15f, Color.rgb(237, 223, 255))
+            hero.addView(progress, margin(5, 0))
+            val meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                visibility = View.GONE
+                progressTintList = android.content.res.ColorStateList.valueOf(chatLime)
+            }
+            hero.addView(meter, LinearLayout.LayoutParams(-1, dp(12)).apply { topMargin = dp(9) })
+            var modules: List<JSONObject>? = null
+            var results: List<JSONObject>? = null
+            fun updateProgress() {
+                val data = learnerProgress(modules ?: return, results ?: return)
+                progress.text = if (data.total > 0)
+                    "${data.completed} of ${data.total} assessments completed · ${data.lessons} video lessons"
+                else "${modules.orEmpty().size} modules · ${data.lessons} video lessons"
+                meter.max = data.total.coerceAtLeast(1)
+                meter.progress = data.completed.coerceAtMost(meter.max)
+                meter.visibility = if (data.total > 0) View.VISIBLE else View.GONE
+            }
+            val opportunities = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            body.addView(opportunities, margin(16, 3))
+            if (!offlineSession) {
+                learnerFetch("/student/quiz-modules") { value ->
+                    if (value == null) progress.text = "Progress is temporarily unavailable."
+                    else { modules = value.optJSONArray("items").objects(); updateProgress() }
+                }
+                if (number.isNotBlank()) learnerFetch("/results/${Uri.encode(number)}", true) { value ->
+                    if (value == null) progress.text = "Progress is temporarily unavailable."
+                    else { results = value.optJSONArray("items").objects(); updateProgress() }
+                }
+                learnerFetch("/student/quiz-opportunities") { value ->
+                    val quizzes = value?.optJSONArray("items").objects()
+                    if (quizzes.isNotEmpty()) {
+                        opportunities.addView(text("Continue learning", 21f, ink, true), margin(0, 4))
+                        quizzes.forEach { quiz ->
+                            val resume = quiz.optString("status") == "resume"
+                            val date = learnerDate(quiz.optString(if (resume) "draft_updated_at" else "created_at"))
+                            val detail = listOf(if (resume) "Resume" else "Start", quiz.optString("module_code"), date)
+                                .filter(String::isNotBlank).joinToString(" · ")
+                            featureCard(if (resume) "▶" else "?", quiz.optString("title", "Quiz"), detail, opportunities) {
+                                showQuiz(quiz.optInt("id"))
+                            }
+                        }
+                    }
+                }
+            }
+            body.addView(text("Your workspace", 21f, ink, true), margin(15, 3))
+            featureCard("▤", "My modules", "Tutors, quizzes, tests and examinations") { showQuizModules() }
+            featureCard("▶", "Video lessons", "Browse by module and topic") { showLessons() }
+            featureCard("✓", "My results", "Scores and marked scripts") { showResults(number) }
+            featureCard("✉", "Messages", "Contact your tutors") { showMessages() }
+            featureCard("●", "Live classrooms", "Join an active class or enter a room code") { openClassroom() }
+            featureCard("HD", "Premium video", "Check video access and plans") { showPremium() }
+            featureCard("↘", "Compress media", "Resize pictures and videos") { startActivity(Intent(this, MediaToolActivity::class.java)) }
+            if (!offlineSession) secondaryButton("Open learner website") {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/learning?role=learner")))
+            }
         }
-        if (offlineSession) display(JSONObject().put("student_number", studentNumber()).put("full_name", getSharedPreferences("student", MODE_PRIVATE).getString("full_name", "Student")))
-        else request("/student/me") { data -> display(data) }
+        if (offlineSession) display(JSONObject().put("student_number", studentNumber()).put("full_name",
+            getSharedPreferences("student", MODE_PRIVATE).getString("full_name", "Student")))
+        else request("/student/me", done = ::display)
     }
 
     private fun showAccount() {
@@ -545,6 +685,7 @@ class MainActivity : Activity() {
         heading("My account")
         request("/student/me") { profile ->
             val panel = card()
+            remoteImage(profile.optString("profile_image_url"), panel, 88, "Profile photo")
             panel.addView(text(profile.optString("full_name", "Student"), 23f, ink, true))
             panel.addView(text(profile.optString("student_number"), 14f, muted), margin(5, 0))
             secondaryButton("Edit profile") { showProfile(profile) }
@@ -590,111 +731,221 @@ class MainActivity : Activity() {
     private fun showProfile(profile: JSONObject) {
         enterRoute("profile") { showProfile(profile) }
         heading("My profile")
+        val version = screenVersion
         val name = field("Full name").apply { setText(profile.optString("full_name")) }
         val phone = field("Phone").apply { setText(profile.optString("phone")) }
         val institution = field("Institution").apply { setText(profile.optString("institution")) }
         val bio = field("About you").apply { setText(profile.optString("bio")) }
+        var photo: Uri? = null
+        val photoLabel = text("", 14f, chatMuted).also { body.addView(it, margin(8, 0)) }
+        secondaryButton("Choose profile photo") {
+            profilePhotoPicker = { uri -> if (version == screenVersion) { photo = uri; photoLabel.text = "Photo selected" } }
+            try {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    type = "image/" + "*"; addCategory(Intent.CATEGORY_OPENABLE)
+                }, 73)
+            } catch (_: android.content.ActivityNotFoundException) { message("No photo picker is available.") }
+        }
         button("Save profile") {
             if (name.text.isBlank()) { message("Full name is required."); return@button }
-            request("/student/me", "PUT", form = mapOf("full_name" to name.text.toString(), "phone" to phone.text.toString(), "institution" to institution.text.toString(), "bio" to bio.text.toString())) { showHome(); message("Profile saved.") }
+            val form = mapOf("full_name" to name.text.toString(), "phone" to phone.text.toString(),
+                "institution" to institution.text.toString(), "bio" to bio.text.toString())
+            val image = photo
+            if (image == null) request("/student/me", "PUT", form = form) { showAccount(); message("Profile saved.") }
+            else saveProfilePhoto(form, image, version)
+        }
+    }
+
+    private fun saveProfilePhoto(fields: Map<String, String>, image: Uri, version: Int) {
+        if (offlineSession || token.isBlank()) { message("Connect to update your profile."); return }
+        val account = studentNumber()
+        message("Saving profile…")
+        thread {
+            val result = runCatching {
+                val mime = contentResolver.getType(image)?.takeIf { it in setOf("image/jpeg", "image/png", "image/webp", "image/heic") }
+                    ?: error("Choose a JPEG, PNG, WebP or HEIC picture.")
+                val file = contentResolver.openInputStream(image)?.use { input ->
+                    val bytes = ByteArray(5 * 1024 * 1024 + 1)
+                    var size = 0
+                    while (size < bytes.size) {
+                        val count = input.read(bytes, size, bytes.size - size)
+                        if (count == -1) break
+                        size += count
+                    }
+                    check(size in 1 until bytes.size) { "Choose a picture up to 5 MB." }
+                    bytes.copyOf(size)
+                } ?: error("The selected picture could not be opened.")
+                refreshSessionIfNeeded()
+                val session = token
+                check(session.isNotBlank() && studentNumber() == account) { "Sign in again to update your profile." }
+                val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM).apply {
+                    fields.forEach { (key, value) -> addFormDataPart(key, value) }
+                    addFormDataPart("profile_image", "profile.${mime.substringAfter('/')}", file.toRequestBody(mime.toMediaType()))
+                }.build()
+                val request = okhttp3.Request.Builder().url("$base/student/me").put(body).header("X-Student-Token", session).build()
+                profileClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val detail = runCatching { JSONObject(response.body?.string().orEmpty()).optString("detail") }.getOrNull()
+                        error(detail?.takeIf(String::isNotBlank) ?: "The profile could not be saved.")
+                    }
+                }
+            }
+            runOnUiThread {
+                if (version != screenVersion || isDestroyed) return@runOnUiThread
+                result.onSuccess { showAccount(); message("Profile saved.") }
+                    .onFailure { message(it.message ?: "Could not save the profile.") }
+            }
         }
     }
 
     private fun showModules() {
         if (!signedIn()) { showLogin(); return }
         enterRoute("modules") { showModules() }
-        heading("My modules")
+        heading("Manage modules")
+        if (offlineSession) {
+            line("Connect to add a subject or grade.")
+            secondaryButton("Browse saved learning") { showQuizModules() }
+            return
+        }
         request("/student/module-enrollment") { data ->
-            val selected = data.optJSONArray("module_codes") ?: JSONArray()
-            val available = data.optJSONArray("available_modules") ?: JSONArray()
-            val current = (0 until selected.length()).map { selected.optString(it) }
-            line(if (current.isEmpty()) "No modules selected yet." else "Selected: ${current.joinToString()}")
-            val checks = mutableListOf<Pair<String, CheckBox>>()
-            for (i in 0 until available.length()) {
-                val item = available.optJSONObject(i) ?: continue
-                val code = item.optString("module_code")
-                val check = CheckBox(this).apply {
-                    text = item.optString("module_name", code); isChecked = code in current
-                    setTextColor(ink); textSize = 15f; buttonTintList = android.content.res.ColorStateList.valueOf(cyan)
-                    setPadding(dp(6), dp(7), dp(6), dp(7))
+            val selected = data.optJSONArray("module_codes")
+            val current = if (selected == null) emptySet() else (0 until selected.length()).map(selected::optString).toSet()
+            val completed = data.optBoolean("completed")
+            val available = data.optJSONArray("available_modules").objects()
+            val names = available.filter { it.optString("module_code") in current }.map { it.optString("module_name") }
+            if (names.isNotEmpty()) line("Enrolled: ${names.joinToString()}")
+            val search = field("Find your subject or grade")
+            val choices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val wanted = if (completed) mutableSetOf() else current.toMutableSet()
+            body.addView(choices, margin(6, 0))
+            fun render(query: String) {
+                choices.removeAllViews()
+                val visible = available.filter {
+                    val code = it.optString("module_code")
+                    (!completed || code !in current) && learnerSearchMatches(query, code, it.optString("module_name"), it.optString("group"))
+                }.groupBy { it.optString("group", "Subjects") }
+                if (visible.isEmpty()) choices.addView(text("No matching subjects.", 15f, muted), margin(10, 0))
+                visible.forEach { (group, modules) ->
+                    choices.addView(text(group, 17f, violet, true), margin(12, 3))
+                    modules.forEach { item ->
+                        val code = item.optString("module_code")
+                        choices.addView(CheckBox(this).apply {
+                            text = item.optString("module_name", code)
+                            isChecked = code in wanted
+                            setTextColor(ink)
+                            textSize = 15f
+                            minimumHeight = dp(46)
+                            buttonTintList = android.content.res.ColorStateList.valueOf(cyan)
+                            setOnCheckedChangeListener { _, checked -> if (checked) wanted.add(code) else wanted.remove(code) }
+                        })
+                    }
                 }
-                body.addView(check); checks.add(code to check)
             }
-            if (!data.optBoolean("completed")) button("Save module selection") {
-                val chosen = JSONArray(); checks.filter { it.second.isChecked }.forEach { chosen.put(it.first) }
-                request("/student/modules", "PUT", JSONObject().put("module_codes", chosen)) { showModules() }
-            } else button("Add modules") {
-                val added = JSONArray(); checks.filter { it.second.isChecked && it.first !in current }.forEach { added.put(it.first) }
-                if (added.length() == 0) { message("Select a new module first."); return@button }
-                request("/student/modules/add", "POST", JSONObject().put("module_codes", added)) { showModules() }
+            search.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render(s?.toString().orEmpty())
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+            render("")
+            button(if (completed) "Add selected subjects" else "Save module selection") {
+                if (wanted.isEmpty()) { message("Select at least one subject."); return@button }
+                val path = if (completed) "/student/modules/add" else "/student/module-enrollment"
+                request(path, if (completed) "POST" else "PUT", JSONObject().put("module_codes", JSONArray(wanted.toList()))) {
+                    showQuizModules()
+                }
             }
-            button("Browse quizzes") { showQuizModules() }
         }
     }
 
     private fun showQuizModules() {
         enterRoute("quiz-modules") { showQuizModules() }
         heading("My modules")
+        if (!offlineSession) secondaryButton("Manage subjects") { showModules() }
         request("/student/quiz-modules") { data ->
-            val items = data.optJSONArray("items") ?: JSONArray()
-            if (items.length() == 0) emptyState("◇", "No quizzes yet", "Quizzes for your modules will appear here when a tutor publishes them.")
-            for (i in 0 until items.length()) {
-                val item = items.optJSONObject(i) ?: continue
+            val modules = data.optJSONArray("items").objects().filter { !offlineSession || it.optString("module_code") == activeModule }
+            if (modules.isEmpty()) emptyState("▤", "No modules available", if (offlineSession) "Open a module online before studying it offline." else "Choose your subjects to see their learning material.")
+            modules.forEach { item ->
                 val code = item.optString("module_code")
-                featureCard("◇", item.optString("module_name", code), "${item.optInt("quiz_count")} quizzes available") { showQuizzes(code) }
+                val name = item.optString("module_name", code)
+                featureCard("▤", name, "${item.optInt("quiz_count")} assessments · ${item.optInt("lesson_count")} lessons") {
+                    showModuleContent(code, moduleName = name)
+                }
             }
         }
     }
 
-    private fun showQuizzes(code: String) {
-        showModuleContent(code)
-    }
-
-    private fun showModuleContent(code: String, tutorId: Int? = null, tutorName: String = "") {
+    private fun showModuleContent(
+        code: String, tutorId: Int? = null, tutorName: String = "", section: String = "", moduleName: String = code
+    ) {
         activateModule(code)
-        val key = if (tutorId == null) "module:$code" else "tutor:$code:$tutorId"
-        enterRoute(key) { showModuleContent(code, tutorId, tutorName) }
-        heading(if (tutorId == null) code else tutorName)
-        if (tutorId == null) {
+        enterRoute("module:$code:${tutorId ?: 0}:$section") { showModuleContent(code, tutorId, tutorName, section, moduleName) }
+        heading(if (section.isNotEmpty()) section else tutorName.ifBlank { moduleName })
+        if (tutorId == null && section.isEmpty()) {
             request("/student/module-tutors/${Uri.encode(code)}") { data ->
-                val tutors = data.optJSONArray("items") ?: JSONArray()
-                if (tutors.length() == 0) { showTutorContent(code, null); return@request }
-                body.addView(text("CHOOSE A TUTOR", 12f, violet, true), margin(8, 4))
-                for (i in 0 until tutors.length()) {
-                    val tutor = tutors.optJSONObject(i) ?: continue
-                    val name = tutor.optString("full_name", "Tutor")
-                    val id = tutor.optInt("id")
-                    val detail = "${tutor.optInt("quiz_count")} quizzes · ${tutor.optInt("lesson_count")} lessons" +
-                        tutor.optString("institution").let { if (it.isBlank()) "" else " · $it" }
-                    featureCard("◉", name, detail) { showModuleContent(code, id, name) }
+                val tutors = data.optJSONArray("items").objects()
+                if (tutors.isEmpty()) showTutorContent(code, null, tutorName, section, moduleName)
+                else {
+                    featureCard("▤", "All learning material", moduleName) { showModuleContent(code, section = "Library", moduleName = moduleName) }
+                    for (tutor in tutors) {
+                        val name = tutor.optString("full_name", "Tutor")
+                        val detail = "${tutor.optInt("quiz_count")} assessments · ${tutor.optInt("lesson_count")} lessons"
+                        featureCard("◉", name, detail) { showModuleContent(code, tutor.optInt("id"), name, moduleName = moduleName) }
+                    }
                 }
             }
-        } else showTutorContent(code, tutorId)
+        } else showTutorContent(code, tutorId, tutorName, section, moduleName)
     }
 
-    private fun showTutorContent(code: String, tutorId: Int?) {
-        request("/student/quizzes/by-module/${Uri.encode(code)}") { quizData ->
-            val quizzes = quizData.optJSONArray("items") ?: JSONArray()
-            request("/student/lessons?module_code=${Uri.encode(code)}") { lessonData ->
-                val lessons = lessonData.optJSONArray("items") ?: JSONArray()
-                var shown = 0
-                body.addView(text("QUIZZES & TESTS", 12f, violet, true), margin(8, 4))
-                for (i in 0 until quizzes.length()) {
-                    val item = quizzes.optJSONObject(i) ?: continue
-                    if (tutorId != null && item.optInt("lecturer_id") != tutorId) continue
-                    val isFun = item.optBoolean("is_fun")
-                    val detail = if (isFun) "✦ Fun Quiz · ${item.optString("fun_level", "starter").replaceFirstChar { it.uppercase() }} level" else item.optString("topic", "Quiz")
-                    featureCard(if (isFun) "✦" else "◇", item.optString("title", "Quiz"), detail) { showQuiz(item.optInt("id")) }
-                    shown++
+    private fun showTutorContent(code: String, tutorId: Int?, tutorName: String, section: String, moduleName: String) {
+        fun openFolder(folder: String) = showModuleContent(code, tutorId, tutorName, folder, moduleName)
+        if (section == "Video lessons") {
+            showLessonList(code, tutorId)
+            return
+        }
+        if (section.isEmpty() || section == "Library") {
+            if (!offlineSession) featureCard("●", "Join live classroom", tutorName.ifBlank { moduleName }) { openClassroom(code, tutorId) }
+            request("/student/quizzes/by-module/${Uri.encode(code)}") { quizData ->
+                val quizzes = quizData.optJSONArray("items").objects().filter { tutorId == null || it.optInt("lecturer_id") == tutorId }
+                for ((type, folder) in listOf("quiz" to "Quizzes", "test" to "Tests", "exam" to "Examinations")) {
+                    featureCard("▤", folder, "${quizzes.count { assessmentType(it) == type }} available") { openFolder(folder) }
                 }
-                body.addView(text("LESSONS", 12f, violet, true), margin(22, 4))
-                for (i in 0 until lessons.length()) {
-                    val item = lessons.optJSONObject(i) ?: continue
-                    if (tutorId != null && item.optInt("lecturer_id") != tutorId) continue
-                    featureCard("▶", item.optString("title", "Lesson"), item.optString("topic", "Lesson")) { showLesson(item.optInt("id")) }
-                    shown++
+                val lessonAction = { openFolder("Video lessons") }
+                val lessonPath = "/student/lessons?module_code=${Uri.encode(code)}"
+                learnerFetch(lessonPath) { data ->
+                    val lessons = data?.optJSONArray("items").objects().filter { tutorId == null || it.optInt("lecturer_id") == tutorId }
+                    featureCard("▶", "Video lessons", if (data == null) "Browse videos" else "${lessons.size} available", action = lessonAction)
                 }
-                if (shown == 0) emptyState("◇", "Nothing published yet", "This tutor's content will appear here when it is published.")
+            }
+            return
+        }
+        request("/student/quizzes/by-module/${Uri.encode(code)}") { data ->
+            val all = data.optJSONArray("items").objects().filter { tutorId == null || it.optInt("lecturer_id") == tutorId }
+            if (section == "Quizzes") {
+                val quizzes = all.filter { assessmentType(it) == "quiz" }
+                featureCard("⚡", "Fun quizzes", "${quizzes.count { it.optBoolean("is_fun") }} available") { openFolder("Fun quizzes") }
+                featureCard("?", "Challenging quizzes", "${quizzes.count { !it.optBoolean("is_fun") }} available") { openFolder("Challenging quizzes") }
+                return@request
+            }
+            val filtered = all.filter { item ->
+                when (section) {
+                    "Fun quizzes" -> assessmentType(item) == "quiz" && item.optBoolean("is_fun")
+                    "Challenging quizzes" -> assessmentType(item) == "quiz" && !item.optBoolean("is_fun")
+                    "Tests" -> assessmentType(item) == "test"
+                    "Examinations" -> assessmentType(item) == "exam"
+                    else -> false
+                }
+            }
+            if (filtered.isEmpty()) emptyState("▤", "Nothing published yet", "New material will appear here as tutors publish it.")
+            filtered.forEach { item ->
+                val topic = item.optString("topic")
+                val result = if (item.optBoolean("completed")) {
+                    "${item.optString("total_score")} / ${item.optString("max_score")}" +
+                        if (item.optBoolean("fully_marked")) " · Final" else " · Awaiting marking"
+                } else ""
+                val detail = listOf(topic, result).filter(String::isNotBlank).joinToString(" · ")
+                featureCard(if (item.optBoolean("is_fun")) "⚡" else "?", item.optString("title"), detail.ifBlank { assessmentLabel(assessmentType(item)) }) {
+                    showQuiz(item.optInt("id"))
+                }
             }
         }
     }
@@ -718,13 +969,99 @@ class MainActivity : Activity() {
                 }
                 return@request
             }
-            heading(quiz.optString("title", "Quiz"))
-            val answers = showQuestions(quiz.optJSONArray("questions") ?: JSONArray())
+
+            openWrittenQuiz(id, quiz)
+        }
+    }
+
+    private fun openWrittenQuiz(id: Int, quiz: JSONObject) {
+        val path = "/student/quiz/$id/draft"
+        val account = studentNumber()
+        val title = quiz.optString("title", "Quiz")
+        learnerFetch(path) { remote ->
+            val local = runCatching { offlineLibrary.get(account, path)?.let(::JSONObject) }.getOrNull()
+            val draft = if (remote == null || learnerTimestamp(local?.optString("updated_at").orEmpty()) >
+                learnerTimestamp(remote.optString("updated_at"))) local else remote
+            val saved = draft?.optJSONArray("answers").objects().associate { it.optInt("question_id") to it.optString("answer") }
+            if (remote != null && draft === remote && saved.isNotEmpty()) {
+                val stored = remote.toString()
+                draftExecutor.execute { runCatching { offlineLibrary.put(account, path, "", stored) } }
+            }
+            heading(title)
+            val questions = quiz.optJSONArray("questions") ?: JSONArray()
+            val counter = text("", 14f, chatMuted)
+            body.addView(counter, margin(4, 5))
+            val version = screenVersion
+            var dirty = false
+            var submitting = false
+            var lastSaved = ""
+            lateinit var answers: List<Pair<Int, () -> String>>
+            fun snapshot() = JSONArray().also { data ->
+                answers.forEach { (qid, answer) -> data.put(JSONObject().put("question_id", qid).put("answer", answer())) }
+            }
+            fun updateProgress() {
+                val completed = answers.count { (_, answer) -> answer().isNotBlank() }
+                counter.text = "$completed of ${answers.size} answered"
+            }
+            val flush = Runnable {
+                if (!dirty || submitting) return@Runnable
+                val answerData = snapshot()
+                val signature = answerData.toString()
+                if (signature == lastSaved) return@Runnable
+                dirty = false
+                lastSaved = signature
+                val payload = JSONObject().put("answers", answerData).put("current_question", 0)
+                    .put("updated_at", java.time.Instant.now().toString()).toString()
+                val currentToken = token
+                draftExecutor.execute {
+                    runCatching {
+                        offlineLibrary.put(account, path, "", payload)
+                        if (!offlineSession && currentToken.isNotBlank() && token == currentToken && studentNumber() == account) {
+                            rawFetch(path, "PUT", payload)
+                        }
+                    }
+                }
+            }
+            answers = showQuestions(questions, saved) {
+                dirty = true
+                updateProgress()
+                sessionHandler.removeCallbacks(flush)
+                sessionHandler.postDelayed(flush, 700)
+            }
+            updateProgress()
+            saveWrittenDraft = { sessionHandler.removeCallbacks(flush); flush.run() }
+            secondaryButton("Save and continue later") {
+                saveWrittenDraft?.invoke()
+                showQuizModules()
+                message("Draft saved on this device.")
+            }
             button("Submit answers") {
-                request("/quiz/$id/submit", "POST", submission(answers)) { result ->
-                    heading(if (result.optBoolean("queued_offline")) "Saved for sync" else "Submitted")
-                    line(if (result.optBoolean("queued_offline")) "Your answers will submit when you sign in online again." else "Score: ${result.optString("auto_marked_score")} / ${result.optString("max_score")}")
-                    button("Back to quizzes") { showQuizModules() }
+                if (submitting) return@button
+                if (answers.none { (_, answer) -> answer().isNotBlank() }) {
+                    message("Answer at least one question before submitting.")
+                    return@button
+                }
+                val payload = submission(answers)
+                saveWrittenDraft?.invoke()
+                submitting = true
+                draftExecutor.execute {
+                    runOnUiThread {
+                        if (version != screenVersion || isDestroyed) return@runOnUiThread
+                        request("/quiz/$id/submit", "POST", payload, onFailure = { submitting = false }) { result ->
+                            saveWrittenDraft = null
+                            sessionHandler.removeCallbacks(flush)
+                            offlineLibrary.remove(account, path)
+                            val queued = result.optBoolean("queued_offline")
+                            heading(if (queued) "Saved for sync" else "Submitted")
+                            line(if (queued) "Your answers will submit when you reconnect."
+                                else "Score: ${result.optString("auto_marked_score")} / ${result.optString("max_score")}")
+                            val submissionId = result.optInt("submission_id")
+                            if (!queued && submissionId > 0) secondaryButton("Save my marked script") {
+                                exportScript("/student/submission/$submissionId/pdf", "${title}_marked_script.pdf")
+                            }
+                            secondaryButton("Back to modules") { showQuizModules() }
+                        }
+                    }
                 }
             }
         }
@@ -743,12 +1080,12 @@ class MainActivity : Activity() {
         }, margin(8, 0))
     }
 
-    private fun remoteImage(raw: String, container: LinearLayout) {
+    private fun remoteImage(raw: String, container: LinearLayout, heightLimit: Int = 360, label: String = "Question illustration") {
         if (raw.isBlank() || raw == "null") return
         val address = if (raw.startsWith("/")) base + raw else raw
         if (!address.startsWith("https://")) return
         val version = screenVersion
-        val image = ImageView(this).apply { adjustViewBounds = true; maxHeight = dp(360); scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Question illustration" }
+        val image = ImageView(this).apply { adjustViewBounds = true; maxHeight = dp(heightLimit); scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = label }
         container.addView(image, margin(14, 4))
         thread {
             runCatching {
@@ -901,14 +1238,53 @@ class MainActivity : Activity() {
 
     private fun showLessons() {
         enterRoute("lessons") { showLessons() }
-        heading("Lessons")
-        val path = if (offlineSession && activeModule.isNotBlank()) "/student/lessons?module_code=${Uri.encode(activeModule)}" else "/student/lessons"
-        request(path) { data ->
-            val items = data.optJSONArray("items") ?: JSONArray()
-            if (items.length() == 0) emptyState("▶", "No lessons yet", "Lessons for your modules will appear here when they are available.")
-            for (i in 0 until items.length()) {
-                val item = items.optJSONObject(i) ?: continue
-                featureCard("▶", item.optString("title"), item.optString("module_code")) { showLesson(item.optInt("id")) }
+        heading("Video lessons")
+        if (offlineSession) {
+            if (activeModule.isBlank()) line("Open a module online first to save its lessons.")
+            else showLessonList(activeModule)
+            return
+        }
+        request("/student/lesson-modules") { data ->
+            data.optJSONArray("items").objects().forEach { module ->
+                val code = module.optString("module_code")
+                val name = if (module.optBoolean("is_app_guide")) "Arounus guide" else module.optString("module_name", code)
+                featureCard("▶", name, "${module.optInt("lesson_count")} lessons") {
+                    showModuleContent(code, section = "Video lessons", moduleName = name)
+                }
+            }
+        }
+    }
+
+    private fun showLessonList(code: String, tutorId: Int? = null) {
+        if (code == "AROUNUS" && !offlineSession) secondaryButton("Read the Arounus guide") {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/learning/guide")))
+        }
+        request("/student/lessons?module_code=${Uri.encode(code)}") { data ->
+            val items = data.optJSONArray("items").objects().filter { tutorId == null || it.optInt("lecturer_id") == tutorId }
+            if (items.isEmpty()) emptyState("▶", "No lessons yet", "Videos will appear here when a tutor publishes them.")
+            if (tutorId == null && code != "AROUNUS" && !offlineSession && items.map { it.optInt("lecturer_id") }.distinct().size > 1) {
+                secondaryButton("Filter by tutor") {
+                    learnerFetch("/student/module-tutors/${Uri.encode(code)}") { value ->
+                        val tutors = value?.optJSONArray("items").objects()
+                        if (tutors.isEmpty()) message("The tutor list is unavailable.") else {
+                            AlertDialog.Builder(this).setTitle("Filter lessons by tutor")
+                                .setItems(tutors.map { it.optString("full_name") }.toTypedArray()) { _, index ->
+                                    val tutor = tutors[index]
+                                    showModuleContent(code, tutor.optInt("id"), tutor.optString("full_name"), "Video lessons")
+                                }.show()
+                        }
+                    }
+                }
+            }
+            items.groupBy { it.optString("topic").ifBlank { "Lessons" } }.forEach { (topic, videos) ->
+                body.addView(text(topic, 18f, violet, true), margin(14, 3))
+                videos.forEach { item ->
+                    val result = if (item.optBoolean("completed")) {
+                        "${item.optString("total_score")} / ${item.optString("max_score")}" +
+                            if (item.optBoolean("fully_marked")) " · Marked" else " · Awaiting marking"
+                    } else "Watch lesson"
+                    featureCard("▶", item.optString("title"), result) { showLesson(item.optInt("id")) }
+                }
             }
         }
     }
@@ -920,26 +1296,46 @@ class MainActivity : Activity() {
             if (!offlineSession) activateModule(lesson.optString("module_code", activeModule))
             heading(lesson.optString("title", "Lesson"))
             line(lesson.optString("description"))
+            val lessonsPlayer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            body.addView(lessonsPlayer)
             val url = lesson.optString("video_url")
             val savedVideo = File(filesDir, "offline_videos/${studentNumber()}/${lesson.optString("module_code").replace(Regex("[^A-Za-z0-9_-]"), "")}/$id.mp4")
-            if ((url.isNotBlank() && url != "null" && !offlineSession) || savedVideo.isFile) {
-                val video = VideoView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, dp(280)); setVideoURI(if (savedVideo.isFile) Uri.fromFile(savedVideo) else Uri.parse(if (url.startsWith("/")) base + url else url)); setMediaController(MediaController(this@MainActivity)); setOnPreparedListener { start() } }
-                body.addView(video)
-            } else line(if (offlineSession) "This lesson's video is not saved on this device." else "No video available for this lesson.")
+            val viewCounted = AtomicBoolean(false)
+            val version = screenVersion
+            fun showPlayer(address: Uri) {
+                activeLessonPlayer?.stopPlayback()
+                lessonsPlayer.removeAllViews()
+                val video = VideoView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(280))
+                    setMediaController(MediaController(this@MainActivity))
+                    setOnErrorListener { _, _, _ -> message("This video could not play."); true }
+                }
+                activeLessonPlayer = video
+                lessonsPlayer.addView(video)
+                fun heartbeat() {
+                    if (screenVersion != version || activeLessonPlayer !== video) return
+                    if (chatForeground && !offlineSession && token.isNotBlank() && video.isPlaying) {
+                        val counted = viewCounted.getAndSet(true)
+                        thread {
+                            val path = "/student/lessons/$id/view" + if (counted) "?heartbeat=true" else ""
+                            if (runCatching { rawFetch(path, "POST") }.getOrNull() == null && !counted) viewCounted.set(false)
+                        }
+                    }
+                    sessionHandler.postDelayed({ heartbeat() }, 60000)
+                }
+                video.setOnPreparedListener { video.start(); sessionHandler.postDelayed({ heartbeat() }, 750) }
+                video.setVideoURI(address)
+            }
+            val address = if (url.startsWith("/")) base + url else url
+            if (savedVideo.isFile) showPlayer(Uri.fromFile(savedVideo))
+            else if (address.startsWith("https://") && !offlineSession) showPlayer(Uri.parse(address))
+            else line(if (offlineSession) "This lesson's video is not saved on this device." else "No video available for this lesson.")
             if (lesson.optBoolean("premium_available") && !offlineSession) {
-                button("Watch premium video") {
+                secondaryButton("Watch premium video") {
                     request("/media/premium/lesson/$id") { premium ->
                         val premiumUrl = premium.optString("url")
-                        if (premiumUrl.startsWith("https://")) {
-                            val player = VideoView(this).apply {
-                                layoutParams = LinearLayout.LayoutParams(-1, dp(280))
-                                setVideoURI(Uri.parse(premiumUrl))
-                                setMediaController(MediaController(this@MainActivity))
-                                setOnPreparedListener { start() }
-                                setOnErrorListener { _, _, _ -> message("This video could not play. Please try again."); true }
-                            }
-                            body.addView(player)
-                        } else message("Premium video is unavailable right now.")
+                        if (premiumUrl.startsWith("https://")) showPlayer(Uri.parse(premiumUrl))
+                        else message("Premium video is unavailable right now.")
                     }
                 }
             }
@@ -954,28 +1350,167 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            button("Back to lessons") { showLessons() }
+            if (!offlineSession) {
+                secondaryButton("My lesson result") { showLessonResult(id, lesson.optString("title", "Lesson")) }
+                secondaryButton("Lesson notes PDF") { exportScript("/lesson/$id/script/pdf", "${lesson.optString("title")}_notes.pdf") }
+                secondaryButton("Class discussion") { showLessonDiscussion(id) }
+            }
+            secondaryButton("Back to lessons") { showLessons() }
         }
     }
 
-    private fun showQuestions(questions: JSONArray): List<Pair<Int, () -> String>> {
+    private fun showLessonResult(id: Int, title: String) {
+        enterRoute("lesson-result:$id") { showLessonResult(id, title) }
+        heading("My lesson result")
+        request("/lesson/$id/my-submission?student_id=${Uri.encode(studentNumber())}") { result ->
+            if (!result.optBoolean("submitted")) {
+                emptyState("✓", "No submission yet", "Submit the lesson answers to see your result here.")
+            } else {
+                resultCard(title, result)
+                result.optJSONArray("answers").objects().forEachIndexed { index, answer ->
+                    val row = card()
+                    row.addView(text("${index+1}. ${answer.optString("question")}", 16f, ink, true))
+                    row.addView(text(answer.optString("answer_text").ifBlank { "No answer submitted" }, 15f, muted), margin(5, 0))
+                    val score = if (answer.optBoolean("marked")) "${answer.optString("awarded_marks")} / ${answer.optString("max_marks")}" else "Awaiting marking"
+                    row.addView(text(score, 14f, chatLime, true), margin(5, 0))
+                }
+                val submission = result.optInt("submission_id")
+                if (submission > 0) secondaryButton("Save marked lesson script") {
+                    exportScript("/student/lesson/submission/$submission/pdf", "${title}_marked_script.pdf")
+                }
+            }
+            secondaryButton("Back to lesson") { showLesson(id) }
+        }
+    }
+
+    private fun showLessonDiscussion(lessonId: Int) {
+        enterRoute("lesson-discussion:$lessonId") { showLessonDiscussion(lessonId) }
+        heading("Class discussion")
+        line("Comments can be read by people who open this lesson.")
+        secondaryButton("Write a comment") { writeLessonComment(lessonId) }
+        request("/lesson/$lessonId/comments") { data ->
+            val comments = data.optJSONArray("items").objects()
+            if (comments.isEmpty()) line("No comments yet.")
+            val pending = java.util.ArrayDeque<Pair<JSONObject, Int>>()
+            comments.asReversed().forEach { pending.addFirst(it to 0) }
+            while (pending.isNotEmpty()) {
+                val (comment, depth) = pending.removeFirst()
+                val row = card()
+                val layout = row.layoutParams as LinearLayout.LayoutParams
+                layout.marginStart = dp(minOf(depth, 3) * 12)
+                row.layoutParams = layout
+                val author = comment.optString("author_name", "Learner")
+                row.addView(text(author + if (comment.optBoolean("is_lecturer")) " · Tutor" else "", 16f, ink, true))
+                if (comment.optBoolean("is_pinned")) row.addView(text("Pinned", 13f, chatLime))
+                row.addView(text(comment.optString("comment_text"), 15f, ink), margin(5, 0))
+                val date = learnerDate(comment.optString("created_at"))
+                if (date.isNotEmpty()) row.addView(text(date, 12f, muted), margin(5, 0))
+                val commentId = comment.optInt("id")
+                if (commentId > 0) {
+                    funAction(row, "Reply") { writeLessonComment(lessonId, commentId) }
+                    if (comment.optBoolean("is_author")) funAction(row, "Delete my comment") {
+                        AlertDialog.Builder(this).setTitle("Delete this comment?")
+                            .setMessage("Replies in this thread will also be removed.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Delete") { _, _ ->
+                                request("/lesson/comments/$commentId", "DELETE") { showLessonDiscussion(lessonId) }
+                            }.show()
+                    }
+                }
+                comment.optJSONArray("replies").objects().asReversed().forEach { pending.addFirst(it to depth + 1) }
+            }
+        }
+    }
+
+    private fun writeLessonComment(lessonId: Int, parent: Int? = null) {
+        val entry = EditText(this).apply {
+            hint = "Write a comment"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            filters = arrayOf(android.text.InputFilter.LengthFilter(1500))
+            minLines = 3
+        }
+        val anonymous = CheckBox(this).apply { text = "Post anonymously" }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), 0)
+            addView(entry); addView(anonymous)
+        }
+        val prompt = AlertDialog.Builder(this).setTitle(if (parent == null) "New comment" else "Reply to comment")
+            .setView(box).setNegativeButton("Cancel", null).setPositiveButton("Post", null).create()
+        prompt.show()
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { button ->
+            val value = entry.text.toString().trim()
+            if (value.isEmpty()) { entry.error = "Enter a comment"; return@setOnClickListener }
+            button.isEnabled = false
+            val data = JSONObject().put("comment_text", value).put("is_anonymous", anonymous.isChecked)
+            if (parent != null) data.put("parent_id", parent)
+            request("/lesson/$lessonId/comments", "POST", data, onFailure = { button.isEnabled = true }) {
+                prompt.dismiss(); showLessonDiscussion(lessonId)
+            }
+        }
+    }
+
+    private fun showQuestions(
+        questions: JSONArray, saved: Map<Int, String> = emptyMap(), changed: () -> Unit = {}
+    ): List<Pair<Int, () -> String>> {
         val answers = mutableListOf<Pair<Int, () -> String>>()
-        for (i in 0 until questions.length()) {
-            val question = questions.optJSONObject(i) ?: continue
-            line("${i + 1}. ${question.optString("question")}")
+        questions.objects().forEachIndexed { index, question ->
             val qid = question.optInt("question_id")
+            val panel = card()
+            val marks = question.optInt("marks")
+            if (marks > 0) panel.addView(text("Question ${index+1} · $marks ${if (marks == 1) "mark" else "marks"}", 13f, violet, true))
+            val readingTitle = question.optString("reading_title")
+            val readingText = question.optString("reading_text")
+            if (readingTitle.isNotBlank()) panel.addView(text(readingTitle, 16f, chatLime, true), margin(4, 2))
+            if (readingText.isNotBlank()) panel.addView(text(readingText, 15f, muted), margin(4, 5))
+            remoteImage(question.optString("reading_image_url"), panel, 300, "Reading material")
+            panel.addView(text(question.optString("question"), 17f, ink, true), margin(4, 5))
+            remoteImage(question.optString("image_url"), panel)
             if (question.optString("type") == "mcq") {
                 val group = RadioGroup(this)
                 val options = question.optJSONArray("options") ?: JSONArray()
                 for (j in 0 until options.length()) group.addView(RadioButton(this).apply {
-                    text = options.optString(j); id = View.generateViewId(); setTextColor(ink); textSize = 15f
-                    buttonTintList = android.content.res.ColorStateList.valueOf(cyan); setPadding(dp(4), dp(6), dp(4), dp(6))
+                    text = options.optString(j)
+                    id = View.generateViewId()
+                    isChecked = text.toString() == saved[qid]
+                    setTextColor(ink)
+                    textSize = 15f
+                    minimumHeight = dp(44)
+                    buttonTintList = android.content.res.ColorStateList.valueOf(cyan)
                 })
-                body.addView(group)
+                panel.addView(group)
+                group.setOnCheckedChangeListener { _, _ -> changed() }
                 answers.add(qid to { group.findViewById<RadioButton>(group.checkedRadioButtonId)?.text?.toString() ?: "" })
             } else {
-                val input = field("Your answer")
-                answers.add(qid to { input.text.toString() })
+                val input = EditText(this).apply {
+                    hint = "Your answer"
+                    setTextColor(ink); setHintTextColor(muted); textSize = 16f
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    minLines = if (question.optString("type") == "long") 3 else 1
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = shape(baseBlue, 13, stroke)
+                    setText(saved[qid].orEmpty())
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = changed()
+                        override fun afterTextChanged(s: Editable?) = Unit
+                    })
+                }
+                panel.addView(input, margin(7, 0))
+                val math = text("Math symbols", 14f, cyan, true).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(44)
+                    isFocusable = true
+                    setOnClickListener {
+                        val choices = arrayOf("×", "÷", "±", "≠", "≤", "≥", "π", "√", "²", "³", "θ", "°", "∑", "∞", "∫")
+                        AlertDialog.Builder(this@MainActivity).setTitle("Insert a symbol").setItems(choices) { _, choice ->
+                            val start = minOf(input.selectionStart, input.selectionEnd).coerceAtLeast(0)
+                            val end = maxOf(input.selectionStart, input.selectionEnd).coerceAtLeast(start)
+                            input.text.replace(start, end, choices[choice])
+                        }.show()
+                    }
+                }
+                panel.addView(math)
+                answers.add(qid to { input.text.toString().trim() })
             }
         }
         return answers
@@ -1037,10 +1572,17 @@ class MainActivity : Activity() {
         actions.addView(chatAction("New chat", 14f) { showContacts() })
         body.addView(actions, margin(4, 12))
         val filter = field("Search chats").apply { background = shape(chatSurface, 15, chatLine) }
+        val unreadFilter = CheckBox(this).apply {
+            text = "Unread only"; setTextColor(ink); minHeight = dp(44)
+            buttonTintList = android.content.res.ColorStateList.valueOf(chatLime)
+        }
+        body.addView(unreadFilter, margin(3, 0))
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(list, margin(10, 0))
         request("/student/messages?summary=true") { data ->
             val items = data.optJSONArray("items") ?: JSONArray()
+            unreadNav = items.objects().sumOf { it.optInt("unread_count") }
+            updateNavigation()
             fun render(query: String) {
                 list.removeAllViews()
                 var shown = 0
@@ -1051,7 +1593,9 @@ class MainActivity : Activity() {
                     val type = item.optString("peer_type")
                     val id = item.optInt("peer_id")
                     val unread = item.optInt("unread_count")
-                    val row = chatRow { showConversation(type, id, name) }
+                    if (unreadFilter.isChecked && unread == 0) continue
+                    val anonymousId = if (item.isNull("peer_id")) item.optInt("id") else null
+                    val row = chatRow { showConversation(type, id, name, anonymousId) }
                     row.addView(chatAvatar(name), LinearLayout.LayoutParams(dp(52), dp(52)))
                     val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, dp(8), 0) }
                     copy.addView(text(name, 16f, ink, true).apply {
@@ -1073,13 +1617,18 @@ class MainActivity : Activity() {
                     list.addView(row, margin(0, 7))
                     shown++
                 }
-                if (shown == 0) list.addView(text(if (query.isBlank()) "No chats yet. Tap New chat to start one." else "No chats match your search.", 15f, muted).apply { gravity = Gravity.CENTER; setPadding(dp(18), dp(60), dp(18), dp(24)) })
+                if (shown == 0) list.addView(text(when {
+                    query.isNotBlank() -> "No chats match your search."
+                    unreadFilter.isChecked -> "You’re all caught up."
+                    else -> "No chats yet. Tap New chat to start one."
+                }, 15f, muted).apply { gravity = Gravity.CENTER; setPadding(dp(18), dp(60), dp(18), dp(24)) })
             }
             filter.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render(s?.toString() ?: "") }
                 override fun afterTextChanged(s: Editable?) {}
             })
+            unreadFilter.setOnCheckedChangeListener { _, _ -> render(filter.text.toString()) }
             render("")
         }
     }
@@ -1129,51 +1678,83 @@ class MainActivity : Activity() {
         body.addView(row, margin(0, 7))
     }
 
-    private fun showConversation(type: String, id: Int, name: String) {
-        enterRoute("conversation:$type:$id") { showConversation(type, id, name) }
+    private fun showConversation(type: String, id: Int, name: String, anonymousId: Int? = null) {
+        val key = "conversation:$type:$id:${anonymousId ?: 0}"
+        enterRoute(key) { showConversation(type, id, name, anonymousId) }
         heading(name)
+        val version = screenVersion
         menuIcon.text = "‹"
         menuIcon.contentDescription = "Back to chats"
         menuIcon.setOnClickListener { handleBack() }
         searchIcon.visibility = View.INVISIBLE
         bottomBar.visibility = View.GONE
         pageScroll.setBackgroundColor(Color.rgb(22, 17, 41))
-        chatComposer.background = shape(chatSurface, 18, chatLine)
-        chatComposer.visibility = View.VISIBLE
-        val content = EditText(this).apply {
-            hint = "Write a message…"
-            setHintTextColor(chatMuted)
-            setTextColor(ink)
-            textSize = 16f
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            minLines = 1
-            maxLines = 4
-            minimumHeight = dp(48)
-            filters = arrayOf(android.text.InputFilter.LengthFilter(2000))
-            setPadding(dp(13), dp(10), dp(13), dp(10))
-            background = shape(chatDark, 16, chatLine)
-        }
-        chatComposer.addView(content, LinearLayout.LayoutParams(0, -2, 1f))
-        val send = chatAction("Send", 14f) {
-            val value = content.text.toString().trim()
-            if (value.isNotEmpty()) {
-                request("/student/messages", "POST", JSONObject().put("recipient_type", type).put("recipient_id", id).put("content", value)) {
-                    showConversation(type, id, name)
-                }
+        if (anonymousId == null && type in setOf("lecturer", "landlord", "admin")) {
+            chatComposer.background = shape(chatSurface, 18, chatLine)
+            chatComposer.visibility = View.VISIBLE
+            chatComposer.orientation = LinearLayout.VERTICAL
+            val previous = chatDrafts[key]
+            val anonymous = CheckBox(this).apply {
+                text = "Send anonymously"
+                contentDescription = "Send anonymously. Your name and photo will be hidden."
+                setTextColor(ink)
+                buttonTintList = android.content.res.ColorStateList.valueOf(chatLime)
+                isChecked = previous?.second ?: false
             }
-        }.apply { contentDescription = "Send message" }
-        chatComposer.addView(send, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            val content = EditText(this).apply {
+                hint = "Write a message"
+                setHintTextColor(chatMuted); setTextColor(ink); textSize = 16f
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                minLines = 1; maxLines = 4; minimumHeight = dp(48)
+                filters = arrayOf(android.text.InputFilter.LengthFilter(2000))
+                setPadding(dp(13), dp(10), dp(13), dp(10))
+                background = shape(chatDark, 16, chatLine)
+                setText(previous?.first.orEmpty())
+            }
+            fun remember() { chatDrafts[key] = content.text.toString() to anonymous.isChecked }
+            content.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = remember()
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+            anonymous.setOnCheckedChangeListener { _, _ -> remember() }
+            val textRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            chatComposer.addView(textRow)
+            textRow.addView(content, LinearLayout.LayoutParams(0, -2, 1f))
+            val send = chatAction("Send", 14f) {
+                val value = content.text.toString().trim()
+                if (value.isNotEmpty()) {
+                    val payload = JSONObject().put("recipient_type", type).put("recipient_id", id)
+                        .put("content", value).put("is_anonymous", anonymous.isChecked)
+                    request("/student/messages", "POST", payload) {
+                        chatDrafts[key] = "" to anonymous.isChecked
+                        showConversation(type, id, name)
+                    }
+                }
+            }.apply { contentDescription = "Send message" }
+            textRow.addView(send, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            val sent = { if (version == screenVersion) { remember(); showConversation(type, id, name) } }
+            val tools = LinearLayout(this).apply { setPadding(0, dp(7), 0, 0) }
+            tools.addView(chatAction("Voice note", 13f) { chatMedia.record(type, id, anonymous.isChecked, sent) })
+            tools.addView(chatAction("Video", 13f) { chatMedia.pickVideo(type, id, anonymous.isChecked, sent) },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            chatComposer.addView(tools)
+            chatComposer.addView(anonymous)
+        } else line(if (anonymousId != null) "This sender’s identity is private." else "Replies are unavailable for this conversation.")
         val threadView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(threadView)
         request("/student/messages") { data ->
             val all = data.optJSONArray("items") ?: JSONArray()
             val messages = (0 until all.length()).mapNotNull { all.optJSONObject(it) }
-                .filter { it.optString("peer_type") == type && it.optInt("peer_id") == id }.reversed()
+                .filter {
+                    if (anonymousId != null) it.optInt("id") == anonymousId && it.isNull("peer_id")
+                    else it.optString("peer_type") == type && !it.isNull("peer_id") && it.optInt("peer_id") == id
+                }.reversed()
             if (messages.isEmpty()) threadView.addView(text("Start your chat with $name", 14f, muted).apply {
                 gravity = Gravity.CENTER; setPadding(dp(16), dp(65), dp(16), dp(16))
             })
             val readIds = JSONArray()
+            val mediaRows = mutableMapOf<String, View>()
             var lastDay = ""
             for (item in messages) {
                 val outgoing = item.optBoolean("is_outgoing")
@@ -1195,9 +1776,31 @@ class MainActivity : Activity() {
                             if (outgoing) round else tail, if (outgoing) round else tail)
                     }
                 }
-                bubble.addView(text(item.optString("content"), 16f, ink).apply {
-                    maxWidth = minOf(dp(450), (resources.displayMetrics.widthPixels * 0.7f).toInt())
-                })
+                val media = item.optJSONObject("media")
+                val mediaId = media?.optString("id").orEmpty()
+                if (media != null && mediaId.isNotBlank()) {
+                    val kind = media.optString("kind")
+                    fun removeMedia() {
+                        threadView.removeView(bubble)
+                        mediaRows.remove(mediaId)
+                        chatMedia.expire(mediaId)
+                    }
+                    mediaRows[mediaId] = bubble
+                    val ends = media.optLong("expires_at", 0)
+                    if (ends > 0) {
+                        bubble.tag = ends
+                        bubble.postDelayed({ removeMedia() }, (ends - System.currentTimeMillis()).coerceAtLeast(0))
+                    }
+                    bubble.addView(chatAction(if (kind == "voice") "Play voice note" else "Play video", 14f) {
+                        chatMedia.play(mediaId, kind, { milliseconds ->
+                            bubble.postDelayed({ removeMedia() }, milliseconds)
+                        }, { removeMedia() })
+                    })
+                } else {
+                    bubble.addView(text(item.optString("content"), 16f, ink).apply {
+                        maxWidth = minOf(dp(450), (resources.displayMetrics.widthPixels * 0.7f).toInt())
+                    })
+                }
                 val time = item.optString("created_at").drop(11).take(5)
                 val read = !item.isNull("read_at") && item.optString("read_at").isNotBlank()
                 val ticks = if (!outgoing) "" else if (read) "  ✓✓" else "  ✓"
@@ -1210,6 +1813,7 @@ class MainActivity : Activity() {
                     gravity = if (outgoing) Gravity.END else Gravity.START; topMargin = dp(7)
                 })
             }
+            watchMediaExpiry(version, threadView, mediaRows)
             pageScroll.post { pageScroll.fullScroll(View.FOCUS_DOWN) }
             if (readIds.length() > 0) thread { runCatching {
                 (URL("$base/student/messages/read").openConnection() as HttpURLConnection).apply {
@@ -1218,6 +1822,56 @@ class MainActivity : Activity() {
                 }.inputStream.close()
             } }
         }
+    }
+
+    private fun watchMediaExpiry(version: Int, threadView: LinearLayout, rows: MutableMap<String, View>) {
+        if (rows.isEmpty() || version != screenVersion) return
+        sessionHandler.postDelayed({
+            if (rows.isEmpty() || version != screenVersion || isDestroyed) return@postDelayed
+            if (!chatForeground) {
+                watchMediaExpiry(version, threadView, rows)
+                return@postDelayed
+            }
+            thread {
+                val available = runCatching {
+                    refreshSessionIfNeeded()
+                    val payload = rawFetch("/student/messages") ?: return@runCatching null
+                    val messages = JSONArray(payload)
+                    (0 until messages.length()).mapNotNull { index ->
+                        messages.optJSONObject(index)?.optJSONObject("media")?.let {
+                            it.optString("id") to it.optLong("expires_at", 0)
+                        }
+                    }.toMap()
+                }.getOrNull()
+                runOnUiThread {
+                    if (version != screenVersion || isDestroyed) return@runOnUiThread
+                    if (available != null) {
+                        val iterator = rows.iterator()
+                        while (iterator.hasNext()) {
+                            val entry = iterator.next()
+                            if (entry.key !in available) {
+                                threadView.removeView(entry.value)
+                                chatMedia.expire(entry.key)
+                                iterator.remove()
+                            } else {
+                                val expiry = available[entry.key] ?: 0
+                                val mediaId = entry.key
+                                val bubble = entry.value
+                                if (expiry > 0 && bubble.tag != expiry) {
+                                    bubble.tag = expiry
+                                    bubble.postDelayed({
+                                        threadView.removeView(bubble)
+                                        rows.remove(mediaId)
+                                        chatMedia.expire(mediaId)
+                                    }, (expiry - System.currentTimeMillis()).coerceAtLeast(0))
+                                }
+                            }
+                        }
+                    }
+                    watchMediaExpiry(version, threadView, rows)
+                }
+            }
+        }, 20000)
     }
 
     private fun showDeletionRequest() {
@@ -1267,13 +1921,76 @@ class MainActivity : Activity() {
     private fun showResults(studentNumber: String) {
         enterRoute("results") { showResults(studentNumber) }
         heading("My results")
+        if (studentNumber.isBlank() || offlineSession) {
+            line("Sign in online to check your latest marks and scripts.")
+            return
+        }
         request("/results/${Uri.encode(studentNumber)}") { data ->
-            val items = data.optJSONArray("items") ?: JSONArray()
-            if (items.length() == 0) emptyState("◎", "No results yet", "Your scores will appear here after you complete a quiz or lesson.")
-            for (i in 0 until items.length()) {
-                val item = items.optJSONObject(i) ?: continue
-                line("${item.optString("quiz_title")} · ${item.optString("total_score")} / ${item.optString("max_score")}")
+            val items = data.optJSONArray("items").objects().sortedByDescending { learnerTimestamp(it.optString("submitted_at")) }
+            if (items.isEmpty()) emptyState("✓", "No results yet", "Your scores will appear after you complete a quiz.")
+            items.forEach { item ->
+                val title = item.optString("quiz_title", "Quiz")
+                val view = resultCard(title, item)
+                val id = item.optInt("submission_id")
+                if (id > 0) funAction(view, "Save marked script") { exportScript("/student/submission/$id/pdf", "${title}_marked_script.pdf") }
+                val module = item.optString("module_code")
+                if (module.isNotBlank()) funAction(view, "Review video lessons") { showModuleContent(module, section = "Video lessons") }
             }
+        }
+    }
+
+    private fun resultCard(title: String, result: JSONObject): LinearLayout = card().apply {
+        addView(text(title, 20f, ink, true))
+        val subtitle = listOf(result.optString("module_code"), learnerDate(result.optString("submitted_at")))
+            .filter(String::isNotBlank).joinToString(" · ")
+        if (subtitle.isNotEmpty()) addView(text(subtitle, 13f, muted), margin(4, 0))
+        addView(text("${result.optString("total_score")} / ${result.optString("max_score")}", 27f, chatLime, true), margin(7, 0))
+        addView(text(if (result.optBoolean("fully_marked")) "Final result" else "Awaiting final marking", 14f, muted), margin(4, 1))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun exportScript(path: String, name: String) {
+        if (offlineSession || !signedIn()) { message("Connect to save the PDF."); return }
+        scriptExport = path to studentNumber()
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_TITLE, name.replace(Regex("[^\\p{L}\\p{N}._-]+"), "_"))
+            }
+            startActivityForResult(intent, 72)
+        } catch (_: android.content.ActivityNotFoundException) {
+            scriptExport = null
+            message("No document picker is available.")
+        }
+    }
+
+    private fun saveScript(export: Pair<String, String>, destination: Uri) {
+        message("Preparing the PDF…")
+        thread {
+            val result = runCatching {
+                val (path, account) = export
+                check(studentNumber() == account && !offlineSession) { "Sign in again to save this script." }
+                refreshSessionIfNeeded()
+                val session = token
+                check(session.isNotBlank() && studentNumber() == account) { "Sign in again to save this script." }
+                val file = File.createTempFile("learner-script-", ".pdf", cacheDir)
+                try {
+                    val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15000; readTimeout = 20000; instanceFollowRedirects = false; useCaches = false
+                        setRequestProperty("X-Student-Token", session)
+                    }
+                    try {
+                        check(connection.responseCode == 200 && connection.contentType?.startsWith("application/pdf") == true) {
+                            "The PDF could not be downloaded."
+                        }
+                        connection.inputStream.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                    } finally { connection.disconnect() }
+                    val output = contentResolver.openOutputStream(destination, "wt") ?: error("The selected file could not be opened.")
+                    output.use { out -> file.inputStream().use { input -> input.copyTo(out) } }
+                } finally { file.delete() }
+            }
+            runOnUiThread { if (!isDestroyed) message(if (result.isSuccess) "PDF saved." else result.exceptionOrNull()?.message ?: "Could not save the PDF.") }
         }
     }
 
@@ -1291,7 +2008,22 @@ class MainActivity : Activity() {
         if (!offlineSession && token.isNotBlank()) syncActiveModule(clean, changed)
     }
 
-    private fun rawFetch(path: String, method: String = "GET", json: String? = null): String? {
+    private fun learnerFetch(path: String, emptyOnNotFound: Boolean = false, done: (JSONObject?) -> Unit) {
+        val version = screenVersion
+        val account = studentNumber()
+        thread {
+            val value = runCatching {
+                val payload = if (offlineSession) offlineLibrary.get(account, path) else {
+                    refreshSessionIfNeeded()
+                    rawFetch(path, notFoundAsEmpty = emptyOnNotFound)
+                }
+                payload?.let { if (it.trimStart().startsWith("{")) JSONObject(it) else JSONObject().put("items", JSONArray(it)) }
+            }.getOrNull()
+            runOnUiThread { if (version == screenVersion && !isDestroyed) done(value) }
+        }
+    }
+
+    private fun rawFetch(path: String, method: String = "GET", json: String? = null, notFoundAsEmpty: Boolean = false): String? {
         val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method; connectTimeout = 12000; readTimeout = 15000
             setRequestProperty("X-Student-Token", token)
@@ -1300,7 +2032,14 @@ class MainActivity : Activity() {
                 outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
             }
         }
-        return try { if (connection.responseCode in 200..299) connection.inputStream.bufferedReader().use { it.readText() } else null }
+        return try {
+            val code = connection.responseCode
+            when {
+                code in 200..299 -> connection.inputStream.bufferedReader().use { it.readText() }
+                code == 404 && notFoundAsEmpty -> "[]"
+                else -> null
+            }
+        }
         finally { connection.disconnect() }
     }
 
@@ -1413,13 +2152,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun request(path: String, method: String = "GET", payload: JSONObject? = null, form: Map<String, String>? = null, done: (JSONObject) -> Unit) {
+    private fun request(path: String, method: String = "GET", payload: JSONObject? = null, form: Map<String, String>? = null, onFailure: (() -> Unit)? = null, done: (JSONObject) -> Unit) {
         message("Loading…")
         val requestedOnScreen = screenVersion
         val finished = AtomicBoolean(false)
         Handler(Looper.getMainLooper()).postDelayed({
-            if (requestedOnScreen == screenVersion && finished.compareAndSet(false, true))
+            if (requestedOnScreen == screenVersion && finished.compareAndSet(false, true)) {
+                onFailure?.invoke()
                 showError("Connection timed out. Check your internet connection and try again.")
+            }
         }, 30000)
         thread {
             val account = studentNumber()
@@ -1468,6 +2209,7 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     if (requestedOnScreen != screenVersion || !finished.compareAndSet(false, true)) return@runOnUiThread
+                    onFailure?.invoke()
                     val detail = runCatching { JSONObject(response).optString("detail") }.getOrDefault(response)
                     if (code == 404 && path.startsWith("/results/")) { message(""); line("No results yet.") }
                     else if (code == 401 && path != "/students/login") {
@@ -1478,7 +2220,12 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 if (saved != null) deliver(saved, true)
-                else runOnUiThread { if (requestedOnScreen == screenVersion && finished.compareAndSet(false, true)) showError("No connection. This page has not been saved offline yet.") }
+                else runOnUiThread {
+                    if (requestedOnScreen == screenVersion && finished.compareAndSet(false, true)) {
+                        onFailure?.invoke()
+                        showError("No connection. This page has not been saved offline yet.")
+                    }
+                }
             }
         }
     }
