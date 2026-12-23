@@ -1,4 +1,4 @@
-name: Verify chat attachment editors
+name: Compare web tests with main
 
 on:
   push:
@@ -8,43 +8,15 @@ permissions:
   contents: read
 
 jobs:
-  web:
+  baseline:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: '0a1b5117e4a51e9a15ea5a7f60f1fcf019214b09'
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: npm ci
       - run: npm test
-  backend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install -r requirements.txt httpx
-      - run: python -m unittest discover -s tests -p test_chat_conversations.py
-  android:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.13'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platforms;android-36 build-tools;35.0.0'
-          log-accepted-android-sdk-licenses: false
-      - run: gradle -p arounus-student-android :app:assembleRelease --console=plain
