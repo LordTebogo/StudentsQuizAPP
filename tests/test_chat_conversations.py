@@ -1,4 +1,6 @@
 import os,tempfile,unittest
+from io import BytesIO
+from PIL import Image
 from unittest.mock import patch
 os.environ['DATABASE_URL']='sqlite:///'+tempfile.mktemp(suffix='.db').replace('\\','/')
 os.environ['SMTP_HOST']=''
@@ -164,3 +166,36 @@ class ChatMediaTest(unittest.TestCase):
         ]:
             response = self.client.post("/student/messages/media", params=args, headers=headers_, content=data_)
             self.assertEqual(response.status_code, expected, response.text)
+
+
+    def test_photo_requires_a_jpeg_and_expires_after_recipient_open(self):
+        buffer = BytesIO()
+        Image.new("RGB", (4, 3), (128, 32, 64)).save(buffer, format="JPEG")
+        data = buffer.getvalue()
+        params = {"recipient_type": "lecturer", "recipient_id": self.recipient, "kind": "image"}
+        headers = {**self.student_headers, "Content-Type": "image/jpeg"}
+        bad = self.client.post("/student/messages/media", params=params, headers=headers,
+                               content=b"\xff\xd8\xffnot really a JPEG")
+        self.assertEqual(bad.status_code, 415)
+        sent = self.client.post("/student/messages/media", params=params, headers=headers, content=data)
+        self.assertEqual(sent.status_code, 200, sent.text)
+        message = sent.json()
+        self.assertEqual(message["content"], "Photo")
+        self.assertEqual(message["media"]["kind"], "image")
+        self.assertIsNone(message["media"]["expires_at"])
+        media_id = message["media"]["id"]
+        self.addCleanup(self.remove_media_fixture, media_id)
+        self.assertEqual(self.client.post(f"/student/messages/media/{media_id}/open",
+                                         headers=self.outsider_headers).status_code, 404)
+        sender = self.client.post(f"/student/messages/media/{media_id}/open", headers=self.student_headers)
+        self.assertNotIn("X-Message-Media-Ttl-Ms", sender.headers)
+        begin = media_store.now_ms()
+        url = f"/lecturer/messages/media/{media_id}/open"
+        with patch.object(media_store, "now_ms", return_value=begin):
+            opened = self.client.post(url, headers=self.tutor_headers)
+        self.assertEqual(opened.content, data)
+        self.assertEqual(opened.headers["Content-Type"], "image/jpeg")
+        self.assertEqual(opened.headers["Cache-Control"], "private, no-store")
+        self.assertEqual(int(opened.headers["X-Message-Media-Ttl-Ms"]), media_store.MEDIA_LIFETIME_MS)
+        with patch.object(media_store, "now_ms", return_value=begin + media_store.MEDIA_LIFETIME_MS):
+            self.assertEqual(self.client.post(url, headers=self.tutor_headers).status_code, 404)

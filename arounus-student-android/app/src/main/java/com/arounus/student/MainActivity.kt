@@ -1735,9 +1735,14 @@ class MainActivity : Activity() {
             textRow.addView(send, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
             val sent = { if (version == screenVersion) { remember(); showConversation(type, id, name) } }
             val tools = LinearLayout(this).apply { setPadding(0, dp(7), 0, 0) }
-            tools.addView(chatAction("Voice note", 13f) { chatMedia.record(type, id, anonymous.isChecked, sent) })
-            tools.addView(chatAction("Video", 13f) { chatMedia.pickVideo(type, id, anonymous.isChecked, sent) },
-                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            fun addAttachment(label: String, action: () -> Unit) {
+                val margin = if (tools.childCount == 0) 0 else dp(6)
+                tools.addView(chatAction(label, 13f, action),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = margin })
+            }
+            addAttachment("Voice note") { chatMedia.record(type, id, anonymous.isChecked, sent) }
+            addAttachment("Video") { chatMedia.pickVideo(type, id, anonymous.isChecked, sent) }
+            addAttachment("Photo") { chatMedia.pickPhoto(type, id, anonymous.isChecked, sent) }
             chatComposer.addView(tools)
             chatComposer.addView(anonymous)
         } else line(if (anonymousId != null) "This sender’s identity is private." else "Replies are unavailable for this conversation.")
@@ -1791,7 +1796,12 @@ class MainActivity : Activity() {
                         bubble.tag = ends
                         bubble.postDelayed({ removeMedia() }, (ends - System.currentTimeMillis()).coerceAtLeast(0))
                     }
-                    bubble.addView(chatAction(if (kind == "voice") "Play voice note" else "Play video", 14f) {
+                    val attachmentLabel = when (kind) {
+                        "voice" -> "Play voice note"
+                        "image" -> "View photo"
+                        else -> "Play video"
+                    }
+                    bubble.addView(chatAction(attachmentLabel, 14f) {
                         chatMedia.play(mediaId, kind, { milliseconds ->
                             bubble.postDelayed({ removeMedia() }, milliseconds)
                         }, { removeMedia() })

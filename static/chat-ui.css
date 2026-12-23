@@ -538,3 +538,26 @@
 .chat-media-panel video { max-height: 56dvh; border-radius: 12px; background: #211b36; }
 .chat-media-status:empty { display: none; }
 .arounus-chat .chat-media-send { background: var(--chat-lime); color: #273709; }
+
+.chat-attachment-editor:not([hidden]) { display: grid; gap: 10px; }
+.chat-photo-preview {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 40dvh;
+  margin-inline: auto;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #fff;
+}
+.chat-edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chat-crop-controls, .chat-trim-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.chat-attachment-editor label { display: grid; gap: 2px; }
+.chat-attachment-editor label.chat-video-mute { display: inline-flex; align-items: center; gap: 7px; }
+.chat-attachment-editor input[type=range] { width: 100%; min-width: 0; accent-color: var(--chat-deep); }
+.chat-attachment-editor output { font-variant-numeric: tabular-nums; }

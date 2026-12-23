@@ -258,9 +258,9 @@
   const messagingScript = messagingAssets[cleanPath(pagePath)];
   if (messagingScript) {
     const stylesheet = document.createElement('link');
-    stylesheet.rel = 'stylesheet'; stylesheet.href = '/static/chat-ui.css?v=4';
+    stylesheet.rel = 'stylesheet'; stylesheet.href = '/static/chat-ui.css?v=5';
     document.head.appendChild(stylesheet);
-    const core = document.createElement('script'); core.src = '/static/chat-ui.js?v=4';
+    const core = document.createElement('script'); core.src = '/static/chat-ui.js?v=5';
     core.onload = () => { const script = document.createElement('script'); script.src = messagingScript + '?v=2'; document.body.appendChild(script); };
     document.body.appendChild(core);
   }
