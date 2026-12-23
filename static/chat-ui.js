@@ -20,6 +20,7 @@
     play: '<path d="m8 5 11 7-11 7V5Z"/>',
     mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3m-3 0h6"/>',
     video: '<rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3"/>',
+    photo: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m3 17 4-4 4 4 4-6 6 7"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
     refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1"/>',
     chat: '<path d="M15 4H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1v4l5-4h3a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Z"/><path d="M20 9v7a2 2 0 0 1-2 2h-3M8 10h5"/>',
@@ -40,8 +41,285 @@
     return `<span class="chat-avatar" aria-hidden="true" data-tint="${tint}"><span>${esc(initials)}</span>${safe?`<img src="${esc(safe)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:''}</span>`;
   }
 
-  const mediaLabels = {voice:'Voice note', video:'Video'};
-  const mediaSizes = {voice:4, video:16};
+  const mediaLabels = {voice:'Voice note', video:'Video', image:'Photo'};
+  const mediaSizes = {voice:4, video:16, image:8};
+  function attachmentCrop(width, height, margins) {
+    const x = Math.floor(width * margins[0] / 100);
+    const y = Math.floor(height * margins[1] / 100);
+    return {
+      x, y,
+      width: Math.max(1, width - x - Math.floor(width * margins[2] / 100)),
+      height: Math.max(1, height - y - Math.floor(height * margins[3] / 100))
+    };
+  }
+
+  function rotateMargins(margins) {
+    return [margins[3], margins[0], margins[1], margins[2]];
+  }
+
+  function photoEditor(host, changed) {
+    const sides = ['Left', 'Top', 'Right', 'Bottom'];
+    host.innerHTML = '<canvas class="chat-photo-preview" aria-label="Edited photo preview"></canvas>' +
+      '<div class="chat-edit-actions"><button type="button" data-rotate>Rotate 90°</button>' +
+      '<button type="button" data-reset>Reset</button></div><div class="chat-crop-controls">' +
+      sides.map(side => '<label><span>' + side + ' <output>0%</output></span>' +
+        '<input type="range" min="0" max="90" value="0" aria-label="Crop ' + side.toLowerCase() + '"></label>').join('') + '</div>';
+    const canvas = host.querySelector('canvas');
+    const drawing = canvas.getContext('2d');
+    const sliders = [...host.querySelectorAll('input')];
+    const outputs = [...host.querySelectorAll('output')];
+    let bitmap, rotated, turns = 0, margins = [0, 0, 0, 0], request = 0;
+
+    function render() {
+      if (!rotated || !drawing) return;
+      const box = attachmentCrop(rotated.width, rotated.height, margins);
+      canvas.width = box.width;
+      canvas.height = box.height;
+      drawing.fillStyle = '#fff';
+      drawing.fillRect(0, 0, box.width, box.height);
+      drawing.drawImage(rotated, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height);
+      sliders.forEach((input, index) => {
+        input.value = margins[index];
+        outputs[index].value = margins[index] + '%';
+      });
+    }
+
+    function orient() {
+      if (!bitmap) return;
+      rotated.width = turns % 2 ? bitmap.height : bitmap.width;
+      rotated.height = turns % 2 ? bitmap.width : bitmap.height;
+      const ctx = rotated.getContext('2d');
+      ctx.translate(rotated.width / 2, rotated.height / 2);
+      ctx.rotate(turns * Math.PI / 2);
+      ctx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+      render();
+    }
+
+    function clear() {
+      request++;
+      bitmap = rotated = null;
+      host.hidden = true;
+      changed(false);
+    }
+
+    host.querySelector('[data-rotate]').onclick = () => {
+      turns = (turns + 1) % 4;
+      margins = rotateMargins(margins);
+      orient();
+    };
+    host.querySelector('[data-reset]').onclick = () => {
+      turns = 0;
+      margins = [0, 0, 0, 0];
+      orient();
+    };
+    sliders.forEach((input, index) => input.oninput = () => {
+      margins[index] = Math.min(input.valueAsNumber, 90 - margins[(index + 2) % 4]);
+      render();
+    });
+
+    return {
+      async select(file) {
+        clear();
+        if (!file) return;
+        if (!drawing || !window.createImageBitmap) throw Error('Photo editing is unavailable in this browser.');
+        if (file.size > 32 * 1024 * 1024) throw Error('Choose a photo smaller than 32 MB.');
+        const current = request;
+        let photo;
+        try {
+          photo = await createImageBitmap(file, {imageOrientation:'from-image'});
+          if (current !== request) return;
+          const scale = Math.min(1, 1600 / Math.max(photo.width, photo.height));
+          bitmap = document.createElement('canvas');
+          bitmap.width = Math.max(1, Math.round(photo.width * scale));
+          bitmap.height = Math.max(1, Math.round(photo.height * scale));
+          bitmap.getContext('2d').drawImage(photo, 0, 0, bitmap.width, bitmap.height);
+          rotated = document.createElement('canvas');
+          turns = 0;
+          margins = [0, 0, 0, 0];
+          orient();
+          host.hidden = false;
+          changed(true);
+        } finally { photo?.close(); }
+      },
+      async prepare() {
+        const result = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .88));
+        if (!result?.size || result.type !== 'image/jpeg') throw Error('Could not prepare the photo.');
+        return result;
+      },
+      destroy:clear
+    };
+  }
+
+  const videoTypes = {mp4:'video/mp4', mov:'video/quicktime', webm:'video/webm'};
+  const videoLimit = 16 * 1024 * 1024;
+
+  async function editVideo(file, selection, status, signal) {
+    const {Input, Output, ALL_FORMATS, BlobSource, BufferTarget, Mp4OutputFormat, WebMOutputFormat, Conversion}
+      = await import('https://cdn.jsdelivr.net/npm/mediabunny@1.62.1/+esm');
+    signal.throwIfAborted();
+    const input = new Input({source:new BlobSource(file), formats:ALL_FORMATS});
+    try {
+      const primaryVideo = await input.getPrimaryVideoTrack();
+      const primaryAudio = selection.mute ? null : await input.getPrimaryAudioTrack();
+      if (!primaryVideo) throw Error('This file has no readable video track.');
+      const width = await primaryVideo.getDisplayWidth();
+      const targetWidth = Math.max(2, Math.floor(Math.min(960, width) / 2) * 2);
+      const bitrate = Math.max(180000, Math.min(1800000, Math.floor(116000000 / (selection.end - selection.start)) - 96000));
+      const formats = [
+        {format:Mp4OutputFormat, video:'avc', audio:'aac', mime:'video/mp4'},
+        {format:WebMOutputFormat, video:'vp8', audio:'opus', mime:'video/webm'}
+      ];
+      let lastError;
+      for (const format of formats) {
+        signal.throwIfAborted();
+        const output = new Output({format:new format.format(), target:new BufferTarget()});
+        let conversion;
+        const cancel = () => { conversion?.cancel().catch(() => {}); };
+        try {
+          conversion = await Conversion.init({
+            input, output, tracks:'primary', tags:{},
+            trim:{start:selection.start, end:selection.end},
+            video:{width:targetWidth, codec:format.video, bitrate, forceTranscode:true},
+            audio:selection.mute ? {discard:true} : {codec:format.audio, bitrate:96000, forceTranscode:true}
+          });
+          if (!conversion.isValid || conversion.discardedTracks.some(({track}) =>
+            track.id === primaryVideo.id || (primaryAudio && track.id === primaryAudio.id))) continue;
+          signal.throwIfAborted();
+          signal.addEventListener('abort', cancel, {once:true});
+          conversion.onProgress = progress => {
+            status.textContent = 'Preparing video… ' + Math.round(progress * 100) + '%';
+          };
+          await conversion.execute();
+          signal.throwIfAborted();
+          if (!output.target.buffer?.byteLength) throw Error('The edited clip was empty.');
+          return new Blob([output.target.buffer], {type:format.mime});
+        } catch (error) {
+          if (signal.aborted) throw error;
+          lastError = error;
+        } finally { signal.removeEventListener('abort', cancel); }
+      }
+      throw Error('Could not edit this clip in this browser. Try a shorter clip or a different video.', {cause:lastError});
+    } finally { input.dispose(); }
+  }
+
+  function videoSelection(duration, start, end, mute) {
+    if (![duration, start, end].every(Number.isFinite) || duration <= 0 ||
+        start < 0 || end > duration || end <= start) throw Error('Choose a valid video selection.');
+    return {start, end, mute};
+  }
+
+  function videoEditor(host, changed, status) {
+    host.innerHTML = '<video controls playsinline preload="metadata"></video>' +
+      '<div class="chat-trim-controls"><label><span>Start <output></output></span><input data-start type="range" value="0" min="0" step="any" aria-label="Trim start"></label>' +
+      '<label><span>End <output></output></span><input data-end type="range" min="0" step="any" aria-label="Trim end"></label></div>' +
+      '<div class="chat-edit-actions"><button type="button" data-sample>Play selection</button>' +
+      '<label class="chat-video-mute"><input type="checkbox"> Mute sound</label></div>';
+    const video = host.querySelector('video');
+    const sliders = [...host.querySelectorAll('input[type=range]')];
+    const [start, end] = sliders;
+    const outputs = [...host.querySelectorAll('output')];
+    const mute = host.querySelector('input[type=checkbox]');
+    let duration, url, file, pending, activePreview = false, request = 0;
+    function displayRange() {
+      sliders.forEach((slider, i) => {
+        outputs[i].value = slider.valueAsNumber.toFixed(1) + ' s';
+        slider.setAttribute('aria-valuetext', outputs[i].value);
+      });
+    }
+    function clear() {
+      request++;
+      pending?.abort();
+      pending = null;
+      activePreview = false;
+      if (url) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        URL.revokeObjectURL(url);
+      }
+      url = null;
+      file = null;
+      duration = null;
+      host.hidden = true;
+      changed(false);
+    }
+    start.oninput = () => {
+      video.pause();
+      start.value = Math.min(start.valueAsNumber, end.valueAsNumber - Math.min(.25, duration));
+      video.currentTime = start.valueAsNumber;
+      displayRange();
+    };
+    end.oninput = () => {
+      video.pause();
+      end.value = Math.max(end.valueAsNumber, start.valueAsNumber + Math.min(.25, duration));
+      video.currentTime = Math.max(start.valueAsNumber, end.valueAsNumber - .08);
+      displayRange();
+    };
+    mute.onchange = () => { video.muted = mute.checked; };
+    video.ontimeupdate = () => {
+      if (activePreview && video.currentTime >= end.valueAsNumber) {
+        video.pause();
+        activePreview = false;
+        video.currentTime = start.valueAsNumber;
+      }
+    };
+    host.querySelector('[data-sample]').onclick = () => {
+      activePreview = true;
+      video.currentTime = start.valueAsNumber;
+      video.play().catch(() => { status.textContent = 'Could not play this selection.'; });
+    };
+    return {
+      async select(next) {
+        clear();
+        if (!next) return;
+        const mime = Object.values(videoTypes).includes(next.type) ? next.type :
+          videoTypes[next.name.split('.').pop().toLowerCase()];
+        if (!mime) throw Error('Choose an MP4, MOV or WebM video.');
+        if (next.size > 128 * 1024 * 1024) throw Error('Choose a video smaller than 128 MB.');
+        const current = request;
+        pending = new AbortController();
+        const signal = pending.signal;
+        file = mime === next.type ? next : new Blob([next], {type:mime});
+        await new Promise((resolve, reject) => {
+          let timer;
+          const load = () => finish(resolve);
+          const error = () => finish(() => reject(Error('This browser could not preview the video.')));
+          const abort = () => finish(() => reject(signal.reason));
+          function finish(done) {
+            clearTimeout(timer);
+            video.removeEventListener('loadedmetadata', load);
+            video.removeEventListener('error', error);
+            signal.removeEventListener('abort', abort);
+            done();
+          }
+          video.addEventListener('loadedmetadata', load);
+          video.addEventListener('error', error);
+          signal.addEventListener('abort', abort, {once:true});
+          timer = setTimeout(error, 15000);
+          video.src = url = URL.createObjectURL(file);
+        });
+        if (current !== request) return;
+        duration = video.duration;
+        if (!Number.isFinite(duration) || duration <= 0 || !video.videoWidth) throw Error('This video has no readable preview.');
+        sliders.forEach(input => { input.max = duration; });
+        start.value = 0;
+        end.value = duration;
+        mute.checked = video.muted = false;
+        displayRange();
+        host.hidden = false;
+        changed(true);
+      },
+      async prepare() {
+        const selection = videoSelection(duration, start.valueAsNumber, end.valueAsNumber, mute.checked);
+        video.pause();
+        if (!selection.mute && selection.start === 0 && selection.end === duration && file.size <= videoLimit) return file;
+        status.textContent = 'Preparing edited video…';
+        return editVideo(file, selection, status, pending.signal);
+      },
+      destroy:clear
+    };
+  }
+
   function mediaApi(request, path) {
     return {
       async send(thread, kind, file, anonymous) {
@@ -68,13 +346,15 @@
     dialog.className = 'chat-media-dialog';
     dialog.setAttribute('aria-label', 'Chat attachment');
     host.append(dialog);
-    let generation = 0, url, expiration, controller, recorder, stream, recordingLimit, playingId, sending = false;
+    let generation = 0, url, expiration, controller, recorder, stream, recordingLimit, playingId, editor, sending = false;
 
     function release() {
       generation++;
       playingId = null;
       controller?.abort();
       controller = null;
+      editor?.destroy();
+      editor = null;
       clearTimeout(expiration);
       clearTimeout(recordingLimit);
       if (recorder?.state === 'recording') recorder.stop();
@@ -137,19 +417,27 @@
           return;
         }
         url = URL.createObjectURL(blob);
-        const player = document.createElement(media.kind === 'voice' ? 'audio' : 'video');
-        player.controls = true;
-        player.playsInline = true;
-        player.setAttribute('controlsList', 'nodownload');
+        const photo = media.kind === 'image';
+        const player = document.createElement(photo ? 'img' : media.kind === 'voice' ? 'audio' : 'video');
+        if (photo) {
+          player.className = 'chat-photo-preview';
+          player.alt = 'Photo attachment';
+        } else {
+          player.controls = true;
+          player.playsInline = true;
+          player.setAttribute('controlsList', 'nodownload');
+        }
         player.src = url;
         dialog.querySelector('[data-media-player]').append(player);
         status.textContent = '';
-        player.addEventListener('error', () => { status.textContent = 'This file could not play on this device.'; });
+        player.addEventListener('error', () => { status.textContent = 'This attachment could not open on this device.'; });
         if (expires !== null) {
           expiration = setTimeout(endPlayback, Math.max(0, expires - Date.now()));
         }
-        player.focus();
-        player.play().catch(() => {});
+        if (!photo) {
+          player.focus();
+          player.play().catch(() => {});
+        }
       } catch (error) {
         if (current === generation && dialog.open) status.textContent = error.message;
       }
@@ -157,23 +445,27 @@
 
     function compose(thread, kind, anonymous) {
       const voice = kind === 'voice';
-      const title = voice ? 'Record a voice note' : 'Send a video';
+      const image = kind === 'image';
+      const title = voice ? 'Record a voice note' : image ? 'Edit photo' : 'Edit video';
       const status = panel(title, voice
         ? '<button type="button" data-record>Start recording</button><audio controls hidden></audio>'
-        : '<label>Choose an MP4, MOV or WebM video<input type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"></label>');
-      status.insertAdjacentHTML('beforebegin', `<p>Disappears 3 hours after the recipient opens it.</p>
-        <button type="button" class="chat-media-send" disabled>Send ${voice ? 'voice note' : 'video'}</button>`);
+        : '<label>' + (image ? 'Choose a photo' : 'Choose an MP4, MOV or WebM video') +
+          '<input type="file" accept="' + (image ? 'image/*' : 'video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm') +
+          '"></label><div class="chat-attachment-editor" data-attachment-editor hidden></div>');
+      status.insertAdjacentHTML('beforebegin', '<p>Disappears 3 hours after the recipient opens it.</p>' +
+        '<button type="button" class="chat-media-send" disabled>Send ' + mediaLabels[kind].toLowerCase() + '</button>');
       const send = dialog.querySelector('.chat-media-send');
       const close = dialog.querySelector('[data-media-close]');
-      let attachment;
+      let attachment, selection = 0, preparing = false;
       const current = generation;
+      const limit = mediaSizes[kind] * 1024 * 1024;
 
       function select(file) {
         attachment = null;
         send.disabled = true;
         if (!file?.size) return;
-        if (file.size > mediaSizes[kind] * 1024 * 1024) {
-          status.textContent = `Choose a file up to ${mediaSizes[kind]} MB.`;
+        if (file.size > limit) {
+          status.textContent = 'Choose a file up to ' + mediaSizes[kind] + ' MB.';
           return;
         }
         attachment = file;
@@ -181,12 +473,22 @@
         send.disabled = false;
       }
       const fileInput = dialog.querySelector('input[type=file]');
-      if (fileInput) fileInput.onchange = () => {
-        const file = fileInput.files[0];
-        if (!file) return;
-        const type = {mp4:'video/mp4', mov:'video/quicktime', webm:'video/webm'}[file.name.split('.').at(-1).toLowerCase()];
-        select(file.type || !type ? file : new Blob([file], {type}));
-      };
+      const editorHost = dialog.querySelector('[data-attachment-editor]');
+      if (fileInput) {
+        const changed = ready => { send.disabled = !ready; };
+        const active = image ? photoEditor(editorHost, changed) : videoEditor(editorHost, changed, status);
+        editor = active;
+        fileInput.onchange = async () => {
+          const selected = ++selection;
+          status.textContent = fileInput.files[0] ? 'Opening preview…' : '';
+          try {
+            await active.select(fileInput.files[0]);
+            if (selected === selection && generation === current) status.textContent = '';
+          } catch(error) {
+            if (selected === selection && generation === current) status.textContent = error.message || 'Could not open this file.';
+          }
+        };
+      }
 
       const record = dialog.querySelector('[data-record]');
       if (record) record.onclick = async () => {
@@ -238,22 +540,38 @@
           record.disabled = false;
         }
       };
+
       send.onclick = async () => {
-        if (!attachment || sending) return;
-        sending = true;
-        for (const input of [send, close, fileInput, record]) if (input) input.disabled = true;
-        status.textContent = 'Sending…';
+        if (preparing || sending || send.disabled) return;
+        const active = editor;
+        const fields = [send, fileInput, record, ...(editorHost?.querySelectorAll('button, input') || [])].filter(Boolean);
+        preparing = true;
+        fields.forEach(input => { input.disabled = true; });
         try {
-          const message = await transport.send(thread, kind, attachment, anonymous);
+          const output = active ? await active.prepare() : attachment;
+          if (current !== generation || !dialog.open) return;
+          if (!output?.size) return;
+          if (output.size > limit) {
+            throw Error(kind === 'video' ? 'The edited video exceeds 16 MB. Select a shorter clip.' :
+              'The attachment exceeds the allowed size.');
+          }
+          sending = true;
+          close.disabled = true;
+          status.textContent = 'Sending…';
+          const message = await transport.send(thread, kind, output, anonymous);
           if (current === generation && dialog.open) {
             dialog.close();
             onSent(thread, message);
           }
         } catch(error) {
-          status.textContent = error.message;
+          if (current === generation && dialog.open) status.textContent = error.message || 'Could not send this attachment.';
         } finally {
+          preparing = false;
           sending = false;
-          for (const input of [send, close, fileInput, record]) if (input) input.disabled = false;
+          if (current === generation && dialog.open) {
+            close.disabled = false;
+            fields.forEach(input => { input.disabled = false; });
+          }
         }
       };
     }
@@ -428,6 +746,7 @@
         ${media ? `<div class="chat-media-tools">
           <button type="button" data-compose-media="voice">${icon('mic')} Voice note</button>
           <button type="button" data-compose-media="video">${icon('video')} Video</button>
+          <button type="button" data-compose-media="image">${icon('photo')} Photo</button>
         </div>` : ''}
         ${config.anonymous ? `<label class="chat-anonymous">
           <input name="anonymous" type="checkbox" ${draft.anonymous ? 'checked' : ''}> <span>Send anonymously</span>

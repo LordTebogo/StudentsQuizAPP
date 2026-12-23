@@ -38,3 +38,52 @@ test('unread filter follows read updates and gives mobile Back a focus target', 
     w.close();
   }
 });
+
+
+test('a photo is edited locally and only the cropped, rotated JPEG is sent', async () => {
+  const sent = [];
+  const {w,d,chat} = setup({
+    media:{
+      send:async (thread,kind,blob) => {
+        sent.push({thread,kind,blob});
+        return {id:12,content:'Photo',media:{id:'edited-photo',kind:'image'},created_at:'2026-11-03T14:00:00Z'};
+      }
+    }
+  });
+  w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  w.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new w.Event('close')); };
+  w.HTMLCanvasElement.prototype.getContext = () => ({
+    drawImage(){}, fillRect(){}, translate(){}, rotate(){}
+  });
+  const encoded = [];
+  w.HTMLCanvasElement.prototype.toBlob = function (callback,type) {
+    encoded.push({width:this.width,height:this.height,type});
+    callback(new w.Blob(['edited jpeg'],{type}));
+  };
+  w.createImageBitmap = async () => ({width:100,height:60,close(){}});
+  try {
+    await chat.ready;
+    chat.open('landlord',2);
+    d.querySelector('[data-compose-media=image]').click();
+    const input = d.querySelector('.chat-media-dialog input[type=file]');
+    const original = new w.File(['original'],'original.png',{type:'image/png'});
+    Object.defineProperty(input,'files',{value:[original]});
+    input.dispatchEvent(new w.Event('change'));
+    await tick();
+    const left = d.querySelector('[aria-label="Crop left"]');
+    left.value = 20;
+    left.dispatchEvent(new w.Event('input'));
+    d.querySelector('[data-rotate]').click();
+    assert.equal(sent.length,0);
+    d.querySelector('.chat-media-send').click();
+    await tick();
+    assert.deepEqual(encoded,[{width:60,height:80,type:'image/jpeg'}]);
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].kind,'image');
+    assert.equal(sent[0].blob.type,'image/jpeg');
+    assert.notEqual(sent[0].blob,original);
+  } finally {
+    chat.destroy();
+    w.close();
+  }
+});

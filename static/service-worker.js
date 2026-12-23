@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v118";
+const OFFLINE_VERSION = "v119";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -11,7 +11,7 @@ const APP_SHELL = [
   "/static/student-library.js?v=16", "/static/tutor-workspace.js?v=3",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",
-  "/static/chat-ui.js?v=4", "/static/chat-ui.css?v=4", "/static/home-messaging.js?v=3",
+  "/static/chat-ui.js?v=5", "/static/chat-ui.css?v=5", "/static/home-messaging.js?v=3",
   "/static/market-notifications.js?v=1",
   "/static/room-availability.css?v=2",
   "/static/market-safety.css?v=1", "/static/market-safety.js?v=1",
@@ -27,7 +27,7 @@ const APP_SHELL = [
   "/about", "/static/about.css?v=3", "/static/about.js?v=3", "/static/images/founder-tebogo-manyubele.png",
   "/static/tutor-dashboard.css?v=1", "/static/tutor-dashboard.js?v=1",
   "/static/tutor-workspace.css?v=2", "/static/tutor-workspace.js?v=3",
-  "/static/experience.js?v=23", "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
+  "/static/experience.js?v=24", "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
   "/static/experience.js?v=21", "/static/quiz-builder.js?v=19",
   "/static/student-dashboard.css?v=1", "/static/student-dashboard.js?v=1", "/static/student-library.js?v=13",
   "/static/student-dashboard.css?v=2", "/static/student-dashboard.js?v=2", "/static/student-library.js?v=14",

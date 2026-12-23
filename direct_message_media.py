@@ -1,11 +1,13 @@
 """Private chat attachments and their playback-based retention."""
 
 import asyncio
+from io import BytesIO
 import logging
 import time
 
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import undefer
 
@@ -13,14 +15,16 @@ from models import DirectMessage, DirectMessageMedia
 
 
 MEDIA_LIFETIME_MS = 3 * 60 * 60 * 1000
-MEDIA_LIMITS = {"voice": 4 * 1024 * 1024, "video": 16 * 1024 * 1024}
-MEDIA_LABELS = {"voice": "Voice note", "video": "Video"}
+MEDIA_LIMITS = {"voice": 4 * 1024 * 1024, "video": 16 * 1024 * 1024, "image": 8 * 1024 * 1024}
+MEDIA_LABELS = {"voice": "Voice note", "video": "Video", "image": "Photo"}
+MAX_PHOTO_DIMENSION = 2048
 PRIVATE_HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 MP4 = (4, b"ftyp")
 WEBM = (0, b"\x1a\x45\xdf\xa3")
 FORMATS = {
     "voice": {"audio/mp4": MP4, "audio/webm": WEBM, "audio/ogg": (0, b"OggS")},
     "video": {"video/mp4": MP4, "video/quicktime": MP4, "video/webm": WEBM},
+    "image": {"image/jpeg": (0, b"\xff\xd8\xff")},
 }
 
 
@@ -28,11 +32,21 @@ def now_ms():
     return time.time_ns() // 1_000_000
 
 
+def validate_photo(data):
+    try:
+        with Image.open(BytesIO(data), formats=["JPEG"]) as photo:
+            if max(photo.size) > MAX_PHOTO_DIMENSION:
+                raise HTTPException(413, "Resize the photo to at most 2048 pixels per side.")
+            photo.load()
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as error:
+        raise HTTPException(415, "This photo is not a readable JPEG image.") from error
+
+
 async def read_upload(request: Request, kind: str):
     mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     signature = FORMATS.get(kind, {}).get(mime)
     if signature is None:
-        raise HTTPException(415, "Choose an MP4, MOV or WebM video, or record a voice note.")
+        raise HTTPException(415, "Choose a supported photo, video or voice note.")
     limit = MEDIA_LIMITS[kind]
     too_large = f"{MEDIA_LABELS[kind]} files can be up to {limit // (1024 * 1024)} MB."
     size = request.headers.get("content-length", "")
@@ -46,7 +60,10 @@ async def read_upload(request: Request, kind: str):
     offset, magic = signature
     if len(data) < 12 or data[offset:offset + len(magic)] != magic:
         raise HTTPException(415, "This file does not match the selected media format.")
-    return DirectMessageMedia(kind=kind, mime_type=mime, data=bytes(data))
+    payload = bytes(data)
+    if kind == "image":
+        await asyncio.to_thread(validate_photo, payload)
+    return DirectMessageMedia(kind=kind, mime_type=mime, data=payload)
 
 
 def visible_messages(db):
@@ -69,7 +86,7 @@ def open_attachment(db, media_id, aliases, market_only=False):
         raise HTTPException(404, "This media message is unavailable.")
 
     if incoming and not outgoing and row.media.expires_at is None:
-        # The first recipient playback wins, including concurrent opens from two devices.
+        # The first recipient open wins, including concurrent opens from two devices.
         db.query(DirectMessageMedia).filter(
             DirectMessageMedia.id == media_id, DirectMessageMedia.expires_at.is_(None)
         ).update({DirectMessageMedia.expires_at: now_ms() + MEDIA_LIFETIME_MS}, synchronize_session=False)

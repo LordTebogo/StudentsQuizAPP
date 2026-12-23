@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.media.MediaRecorder
@@ -16,6 +17,7 @@ import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
@@ -37,7 +39,8 @@ internal class ChatMedia(
     private val directory = File(activity.cacheDir, "chat-recordings-${activity.javaClass.simpleName}").apply { mkdirs() }
     private var dialog: AlertDialog? = null
     private var microphone: (() -> Unit)? = null
-    private var videoPicker: ((Uri) -> Unit)? = null
+    private var attachmentPicker: ((Uri) -> Unit)? = null
+    private val editor = ChatAttachmentEditor(activity, directory)
     private var foreground = true
     private var sending = false
     private var generation = 0
@@ -106,44 +109,74 @@ internal class ChatMedia(
         if (granted) callback?.invoke() else status("Allow microphone access to record a voice note.")
     }
 
-    @Suppress("DEPRECATION")
     fun pickVideo(recipientType: String, recipientId: Int, anonymous: Boolean, sent: () -> Unit) {
-        if (sending) return
-        videoPicker = { uri ->
-            val mime = activity.contentResolver.getType(uri)
-            if (mime !in VIDEO_TYPES) {
-                status("Choose an MP4, MOV or WebM video.")
-            } else {
-                val confirm = AlertDialog.Builder(activity)
-                    .setTitle("Send video")
-                    .setMessage("The video disappears 3 hours after the recipient opens it. Videos can be up to 16 MB.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Send") { _, _ ->
-                        upload(recipientType, recipientId, "video", mime!!, anonymous, sent) {
+        pickAttachment("video/*", VIDEO_TYPES.toTypedArray()) { uri ->
+            val mime = activity.contentResolver.getType(uri)?.takeIf { it in VIDEO_TYPES }
+            showEditor { dismissed ->
+                editor.video(uri, mime, { file, type ->
+                    if (file == null) {
+                        upload(recipientType, recipientId, "video", type, anonymous, sent) {
                             activity.contentResolver.openInputStream(uri) ?: error("This video could not be opened.")
                         }
-                    }.create()
-                dialog = confirm
-                confirm.setOnDismissListener { if (dialog === confirm) dialog = null }
-                confirm.show()
+                    } else {
+                        upload(recipientType, recipientId, "video", type, anonymous, sent, { file.delete() }) {
+                            file.inputStream()
+                        }
+                    }
+                }, dismissed)
             }
         }
+    }
+
+    fun pickPhoto(recipientType: String, recipientId: Int, anonymous: Boolean, sent: () -> Unit) {
+        pickAttachment("image/*") { uri ->
+            val opening = ++generation
+            status("Opening photo…")
+            thread {
+                val result = runCatching { editor.decodePhoto(uri) }
+                activity.runOnUiThread {
+                    if (opening != generation || !foreground || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    result.onSuccess { bitmap ->
+                        status("")
+                        showEditor { dismissed ->
+                            editor.photo(bitmap, { data ->
+                                upload(recipientType, recipientId, "image", "image/jpeg", anonymous, sent) { data.inputStream() }
+                            }, dismissed)
+                        }
+                    }.onFailure { status("This photo could not be opened.") }
+                }
+            }
+        }
+    }
+
+    private fun showEditor(create: (() -> Unit) -> AlertDialog) {
+        dialog?.dismiss()
+        lateinit var prompt: AlertDialog
+        prompt = create { if (dialog === prompt) dialog = null }
+        dialog = prompt
+        prompt.show()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickAttachment(mime: String, accepted: Array<String>? = null, selected: (Uri) -> Unit) {
+        if (sending) return
+        attachmentPicker = selected
         try {
             activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                type = "video/*"
+                type = mime
                 addCategory(Intent.CATEGORY_OPENABLE)
-                putExtra(Intent.EXTRA_MIME_TYPES, VIDEO_TYPES.toTypedArray())
-            }, VIDEO_REQUEST)
+                if (accepted != null) putExtra(Intent.EXTRA_MIME_TYPES, accepted)
+            }, ATTACHMENT_REQUEST)
         } catch (_: android.content.ActivityNotFoundException) {
-            videoPicker = null
-            status("This device does not have a video picker.")
+            attachmentPicker = null
+            status("This device does not have a file picker.")
         }
     }
 
     fun activityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode != VIDEO_REQUEST) return
-        val callback = videoPicker
-        videoPicker = null
+        if (requestCode != ATTACHMENT_REQUEST) return
+        val callback = attachmentPicker
+        attachmentPicker = null
         if (resultCode == Activity.RESULT_OK) data?.data?.let { callback?.invoke(it) }
     }
 
@@ -225,7 +258,7 @@ internal class ChatMedia(
         status("Sending…")
         thread {
             val result = runCatching {
-                val bytes = source().use { boundedRead(it, (if (kind == "voice") 4 else 16) * 1024 * 1024) }
+                val bytes = source().use { boundedRead(it, attachmentLimit(kind)) }
                 val path = "/student/messages/media?recipient_type=${Uri.encode(recipientType)}&recipient_id=$recipientId&kind=$kind&is_anonymous=$anonymous"
                 exchange(path, mime = mime, data = bytes) { Unit }
             }
@@ -247,7 +280,7 @@ internal class ChatMedia(
                 exchange("/student/messages/media/${Uri.encode(id)}/open") { connection ->
                     val remaining = connection.getHeaderField("X-Message-Media-Ttl-Ms")?.toLongOrNull()
                     val expiry = remaining?.let { SystemClock.elapsedRealtime() + it }
-                    val bytes = connection.inputStream.use { boundedRead(it, (if (kind == "voice") 4 else 16) * 1024 * 1024) }
+                    val bytes = connection.inputStream.use { boundedRead(it, attachmentLimit(kind)) }
                     bytes to expiry
                 }
             }
@@ -259,7 +292,8 @@ internal class ChatMedia(
                     if (remaining != null && remaining <= 0) unavailable()
                     else {
                         if (remaining != null) opened(remaining)
-                        playerDialog(id, bytes, kind, remaining)
+                        if (kind == "image") photoDialog(id, bytes, remaining)
+                        else playerDialog(id, bytes, kind, remaining)
                     }
                 }.onFailure {
                     if (it is MediaUnavailable) unavailable()
@@ -284,6 +318,36 @@ internal class ChatMedia(
                     .onFailure { status(it.message ?: "Could not play the voice note.") }
             }
         }
+    }
+
+    private fun photoDialog(id: String, bytes: ByteArray, remaining: Long?) {
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (bitmap == null) {
+            status("This photo could not be opened.")
+            return
+        }
+        val image = ImageView(activity).apply {
+            adjustViewBounds = true
+            maxHeight = (420 * resources.displayMetrics.density).toInt()
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Photo attachment"
+            setImageBitmap(bitmap)
+        }
+        val prompt = AlertDialog.Builder(activity).setTitle("Photo").setView(image)
+            .setNegativeButton("Close", null).create()
+        dialog = prompt
+        playingId = id
+        val expire = Runnable { prompt.dismiss() }
+        prompt.setOnDismissListener {
+            handler.removeCallbacks(expire)
+            image.setImageDrawable(null)
+            if (dialog === prompt) {
+                playingId = null
+                dialog = null
+            }
+        }
+        prompt.show()
+        if (remaining != null) handler.postDelayed(expire, remaining)
     }
 
     private fun playerDialog(id: String, bytes: ByteArray, kind: String, remaining: Long?) {
@@ -395,11 +459,17 @@ internal class ChatMedia(
         }
     }
 
+    private fun attachmentLimit(kind: String): Int = when (kind) {
+        "voice" -> 4
+        "image" -> 8
+        else -> 16
+    } * 1024 * 1024
+
     private class MediaUnavailable(message: String) : Exception(message)
 
     private companion object {
         const val MICROPHONE_REQUEST = 42
-        const val VIDEO_REQUEST = 43
+        const val ATTACHMENT_REQUEST = 43
         val VIDEO_TYPES = setOf("video/mp4", "video/quicktime", "video/webm")
     }
 }
