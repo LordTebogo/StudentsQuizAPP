@@ -10337,9 +10337,9 @@ def _root_frontend_page(request: Request):
 @app.get("/students/android/download", include_in_schema=False)
 def download_student_android_app():
     return FileResponse(
-        os.path.join("static", "downloads", "Arounus-Student-1.5.apk"),
+        os.path.join("static", "downloads", "Arounus-Student-1.6.apk"),
         media_type="application/vnd.android.package-archive",
-        filename="Arounus-Student-1.5.apk",
+        filename="Arounus-Student-1.6.apk",
         headers={"Cache-Control": "no-store"},
     )
 
