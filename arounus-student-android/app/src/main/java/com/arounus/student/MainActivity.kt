@@ -95,24 +95,26 @@ class MainActivity : Activity() {
     private var funIndex = 0
     private var funFeedback: LinearLayout? = null
     private val draftExecutor = Executors.newSingleThreadExecutor()
-    private val ink = Color.rgb(237, 244, 255)
-    private val muted = Color.rgb(157, 174, 199)
-    private val baseBlue = Color.rgb(13, 27, 29)
-    private val panel = Color.rgb(24, 42, 42)
-    private val stroke = Color.rgb(51, 76, 70)
-    private val cyan = Color.rgb(102, 229, 204)
-    private val violet = Color.rgb(161, 135, 255)
+    private val ink = Color.rgb(247, 246, 255)
+    private val muted = Color.rgb(173, 180, 205)
+    private val baseBlue = Color.rgb(10, 14, 29)
+    private val panel = Color.rgb(23, 29, 50)
+    private val stroke = Color.rgb(48, 57, 86)
+    private val cyan = Color.rgb(82, 239, 205)
+    private val violet = Color.rgb(176, 142, 255)
+    private val coral = Color.rgb(255, 126, 150)
+    private val lime = Color.rgb(220, 246, 122)
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     private fun shape(color: Int, radius: Int = 18, outline: Int? = null): GradientDrawable = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat(); if (outline != null) setStroke(dp(1), outline)
     }
-    private fun gradient(): GradientDrawable = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(37, 88, 118), Color.rgb(45, 44, 105))).apply { cornerRadius = dp(24).toFloat() }
+    private fun gradient(): GradientDrawable = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(69, 50, 147), Color.rgb(26, 112, 126), Color.rgb(17, 36, 58))).apply { cornerRadius = dp(25).toFloat() }
     private fun text(value: String, size: Float, color: Int = ink, bold: Boolean = false): TextView = TextView(this).apply {
         this.text = value; textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD)
     }
     private fun margin(top: Int = 0, bottom: Int = 0): LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
     private fun card(container: LinearLayout = body): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18)); background = shape(panel, 20, stroke)
+        orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18)); background = shape(panel, 22, stroke); elevation = dp(2).toFloat()
         container.addView(this, margin(12, 0))
     }
 
@@ -208,32 +210,32 @@ class MainActivity : Activity() {
 
     private fun showShell() {
         window.statusBarColor = baseBlue; window.navigationBarColor = baseBlue
-        val frame = FrameLayout(this).apply { setBackgroundColor(baseBlue) }
+        val frame = FrameLayout(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(baseBlue, Color.rgb(18, 18, 43), baseBlue)) }
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(14), dp(12), dp(8)) }
+        topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(8)) }
         menuIcon = text("☰", 26f, cyan).apply { gravity = Gravity.CENTER; contentDescription = "Open account menu"; setOnClickListener { openDrawer() } }
         topBar.addView(menuIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
-        pageTitle = text("", 24f, ink, true)
+        pageTitle = text("", 23f, ink, true)
         topBar.addView(pageTitle, LinearLayout.LayoutParams(0, -2, 1f))
         searchIcon = text("⌕", 32f, cyan).apply { gravity = Gravity.CENTER; contentDescription = "Search modules and topics"; setOnClickListener { showSearch() } }
         topBar.addView(searchIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
         root.addView(topBar)
         pageScroll = ScrollView(this).apply { isFillViewport = true; isVerticalScrollBarEnabled = false }
-        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(30)) }
+        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(6), dp(18), dp(32)) }
         pageScroll.addView(body); root.addView(pageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         status = text("", 13f, cyan).apply { setPadding(dp(22), 0, dp(22), dp(4)) }
         root.addView(status)
-        bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(8), dp(8), dp(10)); background = shape(panel, 20, stroke) }
+        bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(9), dp(8), dp(9), dp(10)); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(25, 32, 55), Color.rgb(31, 30, 59))).apply { cornerRadius = dp(25).toFloat(); setStroke(dp(1), stroke) }; elevation = dp(10).toFloat() }
         chatComposer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setPadding(dp(12), dp(8), dp(12), dp(10)); background = shape(panel, 18, stroke) }
         root.addView(chatComposer)
 
         val destinations = listOf("Overview" to "⌂", "Modules" to "▤", "Lessons" to "▶", "Messages" to "✉")
         destinations.forEach { (label, symbol) ->
             val tab = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4))
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4)); minimumHeight = dp(56)
                 isFocusable = true
             }
-            tab.addView(text(symbol, 21f, cyan, true).apply { gravity = Gravity.CENTER })
+            tab.addView(text(symbol, 21f, cyan, true).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(1)) })
             tab.addView(text(label, 11f, muted).apply { gravity = Gravity.CENTER })
             tab.setOnClickListener {
                 when (label) {
@@ -265,7 +267,8 @@ class MainActivity : Activity() {
         navTabs.forEach { (label, tab) ->
             val selected = label == active
             tab.isSelected = selected
-            tab.background = if (selected) shape(chatSurface, 12, chatLine) else null
+            tab.background = if (selected) shape(Color.rgb(39, 45, 72), 16, chatLine) else null
+            (tab.getChildAt(0) as TextView).setTextColor(if (selected) cyan else muted)
             val caption = tab.getChildAt(1) as TextView
             caption.text = if (label == "Messages" && unreadNav > 0) "Messages · $unreadNav" else label
             caption.setTextColor(if (selected) chatLime else muted)
@@ -356,15 +359,18 @@ class MainActivity : Activity() {
         menuIcon.setOnClickListener { openDrawer() }
         searchIcon.visibility = if (accountType == "lecturer") View.INVISIBLE else View.VISIBLE
         if (auth) {
-            body.addView(text("A", 38f, baseBlue, true).apply { gravity = Gravity.CENTER; background = shape(cyan, 22); layoutParams = margin(36, 18).apply { width = dp(64); height = dp(64) } })
-            body.addView(text("AROUNUS", 13f, cyan, true), margin(0, 4))
-            body.addView(text(value, 32f, ink, true), margin(0, 8))
-            body.addView(text("Your learning universe starts here.", 16f, muted), margin(0, 24))
+            val intro = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(24), dp(22), dp(24)); background = gradient()
+            }
+            intro.addView(text("AROUNUS   /   LEARNING", 12f, cyan, true))
+            intro.addView(text(value, 27f, Color.WHITE, true), margin(12, 5))
+            intro.addView(text("Big ideas start here. Keep going.", 15f, Color.rgb(228, 230, 252)))
+            body.addView(intro, margin(15, 7))
         }
     }
     private fun field(hintText: String, password: Boolean = false): EditText = EditText(this).also {
         it.hint = hintText; it.setHintTextColor(muted); it.setTextColor(ink); it.textSize = 16f
-        it.setSingleLine(true); it.setPadding(dp(16), dp(14), dp(16), dp(14)); it.background = shape(panel, 15, stroke)
+        it.setSingleLine(true); it.minHeight = dp(54); it.setPadding(dp(16), dp(13), dp(16), dp(13)); it.background = shape(Color.rgb(27, 34, 57), 17, stroke)
         if (password) it.inputType = 129
         body.addView(it, margin(8, 3))
     }
@@ -447,15 +453,15 @@ class MainActivity : Activity() {
     }
     private fun button(label: String, action: () -> Unit) {
         body.addView(Button(this).apply {
-            text = label; textSize = 14f; isAllCaps = false; setTypeface(null, Typeface.BOLD)
-            setTextColor(baseBlue); background = shape(cyan, 15); backgroundTintList = null
+            text = label; textSize = 15f; isAllCaps = false; setTypeface(null, Typeface.BOLD); minHeight = dp(52)
+            setTextColor(baseBlue); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(cyan, Color.rgb(126, 245, 192))).apply { cornerRadius = dp(18).toFloat() }; backgroundTintList = null
             elevation = dp(2).toFloat(); setOnClickListener { action() }
         }, margin(10, 2))
     }
     private fun secondaryButton(label: String, action: () -> Unit) {
         body.addView(Button(this).apply {
-            text = label; textSize = 14f; isAllCaps = false; setTextColor(ink)
-            background = shape(panel, 15, stroke); backgroundTintList = null; setOnClickListener { action() }
+            text = label; textSize = 14f; isAllCaps = false; setTextColor(ink); minHeight = dp(49)
+            background = shape(Color.rgb(30, 37, 62), 17, stroke); backgroundTintList = null; setOnClickListener { action() }
         }, margin(8, 2))
     }
     private fun line(value: String) { body.addView(text(value, 16f, muted).apply { setPadding(dp(2), dp(10), dp(2), dp(10)) }) }
@@ -466,11 +472,11 @@ class MainActivity : Activity() {
         view.addView(text(detail, 15f, muted).apply { gravity = Gravity.CENTER })
     }
     private fun featureCard(symbol: String, title: String, detail: String, container: LinearLayout = body, action: () -> Unit) {
-        val view = card(container).apply { setOnClickListener { action() }; isFocusable = true }
+        val view = card(container).apply { setOnClickListener { action() }; isFocusable = true; background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(panel, Color.rgb(27, 33, 57))).apply { cornerRadius = dp(22).toFloat(); setStroke(dp(1), stroke) } }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        row.addView(text(symbol, 23f, cyan, true).apply { gravity = Gravity.CENTER; background = shape(Color.rgb(27, 63, 79), 14) }, LinearLayout.LayoutParams(dp(48), dp(48)))
-        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
-        copy.addView(text(title, 17f, ink, true)); copy.addView(text(detail, 13f, muted), margin(3, 0))
+        row.addView(text(symbol, 22f, cyan, true).apply { gravity = Gravity.CENTER; background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(35, 70, 99), Color.rgb(61, 47, 108))).apply { cornerRadius = dp(16).toFloat() } }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(6), 0) }
+        copy.addView(text(title, 16f, ink, true)); copy.addView(text(detail, 13f, muted), margin(4, 0))
         row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(text("›", 28f, cyan))
         view.addView(row)
     }
@@ -579,8 +585,8 @@ class MainActivity : Activity() {
         heading("Tutor workspace")
         line("Find and message Arounus learners and tutors, or manage your groups.")
         featureCard("✉", "Chats", "Search registered learning accounts and start a conversation.") { showMessages() }
-        featureCard("G", "Group chats", "Create a group and manage its members.") { showChatGroups() }
-        featureCard("M", "Module robot", "Ask about your modules, quizzes and live sessions.") { showModuleRobot() }
+        featureCard("\u2726", "Group chats", "Bring your study group together.") { showChatGroups() }
+        featureCard("\u2728", "Study buddy", "Find quizzes, tasks and live sessions.") { showModuleRobot() }
         secondaryButton("Sign out") {
             token = ""; accountType = "student"
             getSharedPreferences("student", MODE_PRIVATE).edit().remove("account_type").remove("lecturer_token").apply()
@@ -667,6 +673,7 @@ class MainActivity : Activity() {
                     .apply { cornerRadius = dp(24).toFloat() }
             }
             hero.addView(text("Hi, ${name.trim().substringBefore(' ')}", 30f, Color.WHITE, true))
+            hero.addView(text("Your next win starts right here.", 14f, Color.rgb(225, 226, 248)), margin(4, 2))
             val progress = text(if (offlineSession) "Saved learning is available offline." else "Loading your progress…", 15f, Color.rgb(237, 223, 255))
             hero.addView(progress, margin(5, 0))
             val meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -705,7 +712,7 @@ class MainActivity : Activity() {
                             val date = learnerDate(quiz.optString(if (resume) "draft_updated_at" else "created_at"))
                             val detail = listOf(if (resume) "Resume" else "Start", quiz.optString("module_code"), date)
                                 .filter(String::isNotBlank).joinToString(" · ")
-                            featureCard(if (resume) "▶" else "?", quiz.optString("title", "Quiz"), detail, opportunities) {
+                            featureCard(if (resume) "▶" else "\u2726", quiz.optString("title", "Quiz"), detail, opportunities) {
                                 showQuiz(quiz.optInt("id"))
                             }
                         }
@@ -972,7 +979,7 @@ class MainActivity : Activity() {
             if (section == "Quizzes") {
                 val quizzes = all.filter { assessmentType(it) == "quiz" }
                 featureCard("⚡", "Fun quizzes", "${quizzes.count { it.optBoolean("is_fun") }} available") { openFolder("Fun quizzes") }
-                featureCard("?", "Challenging quizzes", "${quizzes.count { !it.optBoolean("is_fun") }} available") { openFolder("Challenging quizzes") }
+                featureCard("\u26a1", "Challenging quizzes", "${quizzes.count { !it.optBoolean("is_fun") }} available") { openFolder("Challenging quizzes") }
                 return@request
             }
             val filtered = all.filter { item ->
@@ -992,7 +999,7 @@ class MainActivity : Activity() {
                         if (item.optBoolean("fully_marked")) " · Final" else " · Awaiting marking"
                 } else ""
                 val detail = listOf(topic, result).filter(String::isNotBlank).joinToString(" · ")
-                featureCard(if (item.optBoolean("is_fun")) "⚡" else "?", item.optString("title"), detail.ifBlank { assessmentLabel(assessmentType(item)) }) {
+                featureCard(if (item.optBoolean("is_fun")) "⚡" else "\u2726", item.optString("title"), detail.ifBlank { assessmentLabel(assessmentType(item)) }) {
                     showQuiz(item.optInt("id"))
                 }
             }
@@ -1573,11 +1580,11 @@ class MainActivity : Activity() {
             .put("student_name", profile.getString("full_name", "")).put("answers", answerArray)
     }
 
-    private val chatSurface = Color.rgb(23, 44, 44)
-    private val chatLine = Color.rgb(49, 76, 71)
-    private val chatLime = Color.rgb(220, 249, 144)
-    private val chatDark = Color.rgb(28, 53, 52)
-    private val chatMuted = Color.rgb(190, 181, 212)
+    private val chatSurface = Color.rgb(24, 31, 53)
+    private val chatLine = Color.rgb(55, 63, 94)
+    private val chatLime = Color.rgb(224, 246, 126)
+    private val chatDark = Color.rgb(29, 35, 64)
+    private val chatMuted = Color.rgb(188, 181, 218)
 
     private fun chatAction(label: String, size: Float, action: () -> Unit): TextView =
         text(label, size, chatDark, true).apply {
@@ -1863,60 +1870,179 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun studyChip(container: LinearLayout, label: String, action: () -> Unit) {
+        val chip = text(label, 13f, Color.rgb(228, 230, 251), true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            setPadding(dp(15), dp(8), dp(15), dp(8))
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Color.argb(48, 120, 224, 236)),
+                shape(Color.rgb(34, 41, 67), 18, Color.rgb(63, 72, 108)), null
+            )
+            isFocusable = true
+            contentDescription = label
+            setOnClickListener { action() }
+        }
+        container.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8); bottomMargin = dp(2) })
+    }
+
     private fun showModuleRobot(prefill: String = "", selectedCode: String = "") {
         enterRoute("module-robot") { showModuleRobot(prefill, selectedCode) }
-        heading("Arounus module robot")
-        line("Ask about registered modules or find available tasks, quizzes and live classes.")
+        heading("Study buddy")
+
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(21), dp(20), dp(21), dp(21))
+            background = gradient()
+            elevation = dp(4).toFloat()
+        }
+        hero.addView(text("AROUNUS STUDY CLUB   \u2728", 12f, cyan, true))
+        hero.addView(text("Make school click.", 27f, Color.WHITE, true), margin(10, 4))
+        hero.addView(text("Find a quiz, catch a live class, or get help with your modules.", 15f, Color.rgb(228, 230, 252)), margin(0, 12))
+        val featureTags = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        listOf("QUIZZES" to cyan, "LIVE" to lime, "YOUR MODULES" to Color.rgb(222, 208, 255)).forEach { (label, tint) ->
+            featureTags.addView(text(label, 10f, tint, true).apply {
+                setPadding(dp(9), dp(6), dp(9), dp(6)); background = shape(Color.argb(35, 255, 255, 255), 11)
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(7) })
+        }
+        hero.addView(featureTags)
+        body.addView(hero, margin(8, 14))
+
         val module = field("Module name or code (optional)")
         module.setText(selectedCode)
-        val question = field("Ask a question")
-        question.setText(prefill)
+        module.contentDescription = "Filter by module name or code"
+        body.addView(text("TRY A QUICK ASK", 11f, muted, true), margin(10, 5))
+        val prompts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(1), dp(1), dp(1), dp(1)) }
+        val promptScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(prompts) }
+        body.addView(promptScroll, margin(0, 8))
+
+        val question = field("What do you want to learn?")
+        question.setSingleLine(false)
+        question.minLines = 2
+        question.maxLines = 4
+        question.gravity = Gravity.TOP or Gravity.START
+        question.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        question.setPadding(dp(16), dp(14), dp(16), dp(14))
+        if (prefill.isNotBlank()) question.setText(prefill)
+
         val result = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(result)
+
         fun ask(value: String) {
-            if (value.trim().length < 2) { message("Enter a question."); return }
+            if (value.trim().length < 2) { message("Type a question or choose one of the quick asks."); return }
             result.removeAllViews()
+            val loading = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(17), dp(16), dp(17), dp(16)); background = shape(panel, 20, stroke)
+            }
+            loading.addView(ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(cyan)
+            }, LinearLayout.LayoutParams(dp(25), dp(25)))
+            loading.addView(text("  On it — checking your Arounus modules…", 14f, muted), LinearLayout.LayoutParams(-2, -2))
+            result.addView(loading, margin(8, 6))
             request("/${chatRolePath()}/module-assistant", "POST", JSONObject().put("question", value).put("module_code", module.text.toString().trim())) { data ->
-                result.addView(text(data.optString("answer"), 15f, ink), margin(12, 8))
-                val sources = data.optJSONArray("sources") ?: JSONArray()
-                for (i in 0 until sources.length()) {
-                    val source = sources.optJSONObject(i) ?: continue
-                    val url = source.optString("url")
-                    val item = text(source.optString("label"), 15f, cyan, true).apply {
-                        setPadding(dp(12), dp(12), dp(12), dp(12))
-                        setOnClickListener {
-                            if (url.startsWith("/students?") && accountType == "student") {
-                                Uri.parse("$base$url").getQueryParameter("quiz")?.toIntOrNull()?.let { showQuiz(it) }
-                            } else if (url.startsWith("/students/lessons?") && accountType == "student") {
-                                Uri.parse("$base$url").getQueryParameter("lesson")?.toIntOrNull()?.let { showLesson(it) }
-                            } else if (url.startsWith("/")) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base$url")))
-                        }
+                result.removeAllViews()
+                val answer = data.optString("answer").trim()
+                val answerCard = card(result).apply {
+                    background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(32, 39, 69), Color.rgb(27, 44, 64))).apply {
+                        cornerRadius = dp(23).toFloat(); setStroke(dp(1), Color.rgb(69, 83, 126))
                     }
-                    result.addView(item)
                 }
-                val questions = data.optJSONArray("follow_up_questions") ?: JSONArray()
-                for (i in 0 until questions.length()) {
-                    val next = questions.optString(i)
-                    result.addView(text(next, 14f, violet, true).apply {
-                        setPadding(dp(12), dp(12), dp(12), dp(12))
-                        setOnClickListener { question.setText(next); ask(next) }
+                val answerTag = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                answerTag.addView(text("\u2728", 17f, cyan, true))
+                answerTag.addView(text("  YOUR STUDY GUIDE", 11f, cyan, true))
+                answerCard.addView(answerTag)
+                val answerText = text(answer.ifBlank { "I couldn't find a match yet. Try a module name or ask about a quiz, task or live class." }, 15f, ink)
+                answerText.setLineSpacing(dp(3).toFloat(), 1.04f)
+                answerText.setPadding(0, dp(10), 0, 0)
+                val isLong = answer.length > 430
+                if (isLong) { answerText.maxLines = 5; answerText.ellipsize = android.text.TextUtils.TruncateAt.END }
+                answerCard.addView(answerText)
+                if (isLong) {
+                    var expanded = false
+                    answerCard.addView(text("Read full answer   \u2193", 13f, lime, true).apply {
+                        setPadding(0, dp(12), 0, 0)
+                        setOnClickListener {
+                            expanded = !expanded
+                            answerText.maxLines = if (expanded) Int.MAX_VALUE else 5
+                            answerText.ellipsize = if (expanded) null else android.text.TextUtils.TruncateAt.END
+                            this.text = if (expanded) "Show less   \u2191" else "Read full answer   \u2193"
+                        }
                     })
+                }
+
+                val sources = data.optJSONArray("sources") ?: JSONArray()
+                if (sources.length() > 0) {
+                    result.addView(text("PICK UP WHERE YOU LEFT OFF", 11f, muted, true), margin(14, 2))
+                    for (i in 0 until sources.length()) {
+                        val source = sources.optJSONObject(i) ?: continue
+                        val url = source.optString("url")
+                        val code = source.optString("module_code")
+                        val kind = source.optString("kind").lowercase(Locale.ROOT)
+                        val kindLabel = when (kind) { "quiz" -> "PRACTICE QUIZ"; "lesson" -> "VIDEO LESSON"; "live" -> "LIVE SESSION"; else -> "A ROUNUS RESOURCE" }
+                        val cleanTitle = source.optString("label").replace("($code)", "").replace("  ", " ").trim().trim('-', '–', ' ')
+                        val sourceCard = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(15), dp(14), dp(15), dp(14))
+                            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                                if (kind == "live") intArrayOf(Color.rgb(28, 68, 66), Color.rgb(25, 43, 59)) else intArrayOf(Color.rgb(32, 37, 65), Color.rgb(27, 32, 54)))
+                                .apply { cornerRadius = dp(19).toFloat(); setStroke(dp(1), if (kind == "live") Color.rgb(55, 112, 102) else stroke) }
+                            isFocusable = true
+                            setOnClickListener {
+                                if (url.startsWith("/students?") && accountType == "student") {
+                                    Uri.parse("$base$url").getQueryParameter("quiz")?.toIntOrNull()?.let { showQuiz(it) }
+                                } else if (url.startsWith("/students/lessons?") && accountType == "student") {
+                                    Uri.parse("$base$url").getQueryParameter("lesson")?.toIntOrNull()?.let { showLesson(it) }
+                                } else if (url.startsWith("/")) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base$url")))
+                            }
+                        }
+                        val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                        copy.addView(text("$kindLabel   \u00b7   $code", 10f, if (kind == "live") lime else violet, true))
+                        copy.addView(text(cleanTitle.ifBlank { source.optString("label") }, 14f, ink, true), margin(5, 0))
+                        sourceCard.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+                        sourceCard.addView(text("OPEN  \u203a", 11f, cyan, true))
+                        result.addView(sourceCard, margin(7, 0))
+                    }
+                }
+
+                val followups = data.optJSONArray("follow_up_questions") ?: JSONArray()
+                if (followups.length() > 0) {
+                    result.addView(text("KEEP GOING", 11f, muted, true), margin(15, 3))
+                    val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    val scroller = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }
+                    for (i in 0 until followups.length()) {
+                        val next = followups.optString(i)
+                        studyChip(chips, next) { question.setText(next); ask(next) }
+                    }
+                    result.addView(scroller, margin(0, 6))
                 }
             }
         }
-        button("Ask Arounus") { ask(question.text.toString()) }
-        secondaryButton("Check tasks and quizzes") { ask("Show available tasks and quizzes") }
-        secondaryButton("Find live sessions") { ask("Are there active live sessions?") }
+
+        studyChip(prompts, "Find a quiz") { ask("Show me quizzes and practice questions") }
+        studyChip(prompts, "Check tasks") { ask("Show available tasks and lessons") }
+        studyChip(prompts, "Live sessions") { ask("Are there active live sessions?") }
+        button("Ask my study buddy") { ask(question.text.toString()) }
+         val moduleChooser = Button(this).apply {
+             text = "Choose one of my modules"; textSize = 14f; isAllCaps = false; setTextColor(ink); minHeight = dp(49)
+             background = shape(Color.rgb(30, 37, 62), 17, stroke); backgroundTintList = null
+         }
+         body.addView(moduleChooser, margin(8, 2))
+
         request("/${chatRolePath()}/module-assistant/modules") { data ->
             val modules = data.optJSONArray("items") ?: JSONArray()
             val labels = (0 until modules.length()).mapNotNull { modules.optJSONObject(it) }
-            secondaryButton("Choose a registered module") {
-                AlertDialog.Builder(this).setTitle("Registered modules").setItems(labels.map { it.optString("module_name") + " / " + it.optString("module_code") }.toTypedArray()) { _, i ->
-                    module.setText(labels[i].optString("module_code"))
-                    AlertDialog.Builder(this).setTitle("What would you like to check?").setItems(arrayOf("Available tasks and quizzes","Live sessions")) { _, choice ->
-                        ask(if (choice == 0) "Show available tasks and quizzes" else "Are there any active live sessions?")
+            moduleChooser.setOnClickListener {
+                if (labels.isEmpty()) { message("No registered modules were found."); return@setOnClickListener }
+                AlertDialog.Builder(this).setTitle("Choose a module")
+                    .setItems(labels.map { it.optString("module_name") + "  ·  " + it.optString("module_code") }.toTypedArray()) { _, i ->
+                        val chosen = labels[i]
+                        module.setText(chosen.optString("module_code"))
+                        AlertDialog.Builder(this).setTitle(chosen.optString("module_name"))
+                            .setItems(arrayOf("Find a quiz or task", "Check live sessions")) { _, choice ->
+                                ask(if (choice == 0) "Show available quizzes and tasks" else "Are there active live sessions?")
+                            }.show()
                     }.show()
-                }.show()
             }
         }
     }
