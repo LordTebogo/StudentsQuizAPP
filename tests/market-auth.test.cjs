@@ -18,7 +18,7 @@ function setup(url='https://arounus.test/'){
 test('footer account links open market sign in and customer sign up',()=>{
   for(const mode of ['login','register']){
     const {dom,w}=setup('https://arounus.test/?account='+mode);
-    w.dispatchEvent(new w.Event('load'));
+    w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
     assert.equal(w.document.getElementById('marketAuthDialog').open,true);
     assert.equal(Boolean(w.document.getElementById('marketAuthForm')),true);
     if(mode==='register')assert.equal(w.document.querySelector('[name=provider_type]').value,'customer');
@@ -34,7 +34,7 @@ test('guest choice uses one role-free sign-in form and resumes the pending reque
     return response(url==='/marketing/login'?{role:'lecturer',token:'tutor-token',market_token:'market-token',profile:{id:8,full_name:'Tutor'}}:{ok:true});
   };
   const action=auth.request('/marketing/test',{method:'PUT'});
-  assert.match(w.document.getElementById('marketAuthContent').textContent,/already have an account/);
+  assert.match(w.document.getElementById('marketAuthContent').textContent,/already have a Market or Learning account/);
   w.document.querySelector('[data-account-answer="yes"]').click();
   const form=w.document.getElementById('marketAuthForm');
   assert.equal(form.querySelector('select'),null);
@@ -51,7 +51,7 @@ test('no-account choice opens advertiser signup and cancellation stops the actio
   const {dom,w,auth}=setup();let called=false;w.fetch=()=>{called=true};
   const result=auth.request('/marketing/test');
   w.document.querySelector('[data-account-answer="no"]').click();
-  assert.match(w.document.getElementById('marketAuthTitle').textContent,/market account/);
+  assert.match(w.document.getElementById('marketAuthTitle').textContent,/Market account/);
   for(const name of ['full_name','phone','email','password','confirm_password'])assert.ok(w.document.querySelector(`[name=${name}]`));
   w.document.querySelector('[data-close-market-auth]').click();
   assert.equal(await result,null);assert.equal(called,false);dom.window.close();
@@ -118,4 +118,17 @@ test('market inbox groups provider conversations and replies to the actual accou
   const form=w.document.querySelector('.chat-composer');
   form.elements.message.value='Is this available?';form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await tick();
   assert.equal(sent.recipient_type,'landlord');assert.equal(sent.recipient_id,7);dom.window.close();
+});
+
+test('direct Market login switches to customer registration and back',()=>{
+  const {dom,w}=setup('https://market.arounus.com/?account=login');
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  assert.equal(w.document.getElementById('marketAuthTitle').textContent,'Sign in to Market');
+  w.document.querySelector('[data-auth-mode="register"]').click();
+  assert.equal(w.document.getElementById('marketAuthTitle').textContent,'Create a Market account');
+  assert.equal(w.document.querySelector('[name=provider_type]').value,'customer');
+  w.document.querySelector('[data-auth-mode="login"]').click();
+  assert.ok(w.document.querySelector('[name=identifier]'));
+  assert.equal(w.document.querySelector('[name=provider_type]'),null);
+  dom.window.close();
 });

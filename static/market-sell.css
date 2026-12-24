@@ -111,3 +111,14 @@
 .sell-photo-image img{user-select:none;-webkit-user-drag:none}
 
 .market-unread-badge{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:20px;background:#087f70;color:#fff;font-size:11px;font-weight:700;line-height:1}.market-unread-badge[hidden]{display:none!important}
+
+.campus-home .campus-header .market-account-link{background:#eef7f2;color:#087f70;border:1px solid #85bca9;text-decoration:none;font-weight:700}
+.market-auth-links{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-top:16px}
+.market-auth-links button{border:0;background:transparent;color:#087f70;padding:8px 0;min-height:44px;text-decoration:underline;font-weight:700;cursor:pointer}
+.market-auth-links a,.market-auth-learning a{color:#087f70;text-underline-offset:2px;font-weight:700}
+.market-auth-learning{margin-top:12px;border-top:1px solid #d9e7df;padding-top:12px;font-size:13px;color:#526b65}
+@media(max-width:620px){.market-account-label{display:none}}
+/* Keep long signup forms easy to scan without excess vertical space. */
+#marketAuthDialog .sell-form { gap: 12px; }
+#marketAuthDialog .sell-form label { margin: 0; }
+#marketAuthDialog .sell-form button[type="submit"] { margin-top: 4px; }

@@ -5,7 +5,7 @@
   const title = document.getElementById('marketAuthTitle');
   const status = document.getElementById('marketAuthStatus');
   const roles = {student:{key:'studentToken',header:'X-Student-Token',active:'student'},lecturer:{key:'lecturerToken',header:'X-Lecturer-Token',active:'lecturer'},landlord:{key:'landlordToken',header:'X-Landlord-Token',active:'advertiser'}};
-  let pending = null, complete = null, mode = 'question', intent = 'sell';
+  let pending = null, complete = null, mode = 'question', intent = 'sell', authenticating = false;
   const clearMarketSession = () => ['marketToken','marketSessionSource','marketProfile'].forEach(key=>sessionStorage.removeItem(key));
   function sources() {
     const active = sessionStorage.getItem('activeRole');
@@ -34,17 +34,17 @@
   function render(next='question') {
     mode=next;status.textContent='';status.classList.remove('error');
     if(mode==='question') {
-      title.textContent='Your Arounus account';
-      content.innerHTML='<p>Do you already have an account in Arounus?</p><div class="sell-tabs market-account-choice"><button type="button" data-account-answer="yes">Yes, sign in</button><button type="button" data-account-answer="no">No, create an account</button></div>';
+      title.textContent='Your Market account';
+      content.innerHTML='<p>Do you already have a Market or Learning account?</p><div class="sell-tabs market-account-choice"><button type="button" data-account-answer="yes">Yes, sign in</button><button type="button" data-account-answer="no">No, create an account</button></div>';
     } else {
       const register=mode==='register';
-      title.textContent=register?'Create a market account':'Sign in to Arounus';
-      content.innerHTML=`<button class="sell-back" type="button" data-account-back>← Back</button><p>${register?'Choose Customer to browse and message providers, or choose a provider type to publish listings.':'Use your existing Arounus account, including a customer account.'}</p><form id="marketAuthForm" class="sell-form">
+      title.textContent=register?'Create a Market account':'Sign in to Market';
+      content.innerHTML=`<p>${register?'Choose Customer to browse and message providers, or choose a provider type to publish listings.':'Sign in with your Market account or existing Student or Tutor credentials.'}</p><form id="marketAuthForm" class="sell-form">
         ${register?`<label>Account type<select name="provider_type"><option value="customer" ${intent==='browse'?'selected':''}>Customer — browse and contact providers</option><option value="residence" ${intent==='sell'?'selected':''}>Landlord</option><option value="agent">Room agent</option><option value="other">Other provider</option></select></label><label>Full name<input name="full_name" autocomplete="name" required></label><label data-provider-only>Business or service name <span>(optional)</span><input name="business_name" autocomplete="organization"></label><label>Contact number <span>(optional for customers)</span><input name="phone" type="tel" inputmode="numeric" pattern="\\s*(?:\\+\\s*2\\s*7(?:\\s*[0-9]){9}|[0-9](?:\\s*[0-9]){9})\\s*" title="Enter exactly 10 digits" autocomplete="tel"></label><label>Profile picture <span>(optional)</span><input name="profile_image" type="file" accept="image/*"></label>`:''}
-        <label>${register?'Email':'Email or learner username'}<input name="${register?'email':'identifier'}" type="${register?'email':'text'}" autocomplete="${register?'email':'username'}" ${register ? 'pattern="[^\\s@]+@[a-zA-Z0-9\\-]+(?:\\.[a-zA-Z0-9\\-]+)+" title="Enter a valid email address"' : ''} required></label>
+        <label>${register?'Email':'Email or student username'}<input name="${register?'email':'identifier'}" type="${register?'email':'text'}" autocomplete="${register?'email':'username'}" ${register ? 'pattern="[^\\s@]+@[a-zA-Z0-9\\-]+(?:\\.[a-zA-Z0-9\\-]+)+" title="Enter a valid email address"' : ''} required></label>
         <label>Password<input name="password" type="password" autocomplete="${register?'new-password':'current-password'}" ${register?'minlength="8"':''} required></label>
         ${register?'<label>Confirm password<input name="confirm_password" type="password" autocomplete="new-password" minlength="8" required></label>':''}
-        <button type="submit">${register?'Create account':'Sign in'}</button></form>${register ? '' : '<p><a href="/reset-password?role=landlord">Forgot password?</a></p>'}`;
+        <button type="submit">${register?'Create account':'Sign in'}</button></form><div class="market-auth-links">${register ? '<button type="button" data-auth-mode="login">Already have an account? Sign in</button>' : '<a href="/reset-password?role=landlord&amp;from=market">Forgot password?</a><button type="button" data-auth-mode="register">Create account</button>'}</div><p class="market-auth-learning">For quizzes, lessons and tutoring, visit <a href="https://arounus.com/">Arounus Learning</a>.</p>`;
       if(register){const select=content.querySelector('[name=provider_type]');const sync=()=>{const customer=select.value==='customer';content.querySelector('[data-provider-only]').hidden=customer;content.querySelector('[name=phone]').required=!customer;};select.addEventListener('change',sync);sync();}
     }
     (content.querySelector('input')||content.querySelector('button'))?.focus();
@@ -84,7 +84,8 @@
   dialog.addEventListener('click',event=>{
     const choice=event.target.closest('[data-account-answer]');
     if(choice)render(choice.dataset.accountAnswer==='yes'?'login':'register');
-    if(event.target.closest('[data-account-back]'))render();
+    const switchMode=event.target.closest('[data-auth-mode]');
+    if(switchMode && !authenticating)render(switchMode.dataset.authMode);
     if(event.target.closest('[data-close-market-auth]'))finish(null);
   });
   dialog.addEventListener('cancel',event=>{event.preventDefault();finish(null);});
@@ -92,7 +93,8 @@
   dialog.addEventListener('submit',async event=>{
     if(event.target.id!=='marketAuthForm')return;
     event.preventDefault();
-    if (!event.target.reportValidity()) return;
+    if (authenticating || !event.target.reportValidity()) return;
+    authenticating=true;
     const form=event.target,button=form.querySelector('[type=submit]');
     button.disabled=true;status.textContent=mode==='register'?'Creating your account…':'Signing in…';status.classList.remove('error');
     try {
@@ -106,7 +108,7 @@
       if(!dialog.open)return;
       save(result);finish(result);
     } catch(error) {status.textContent=error.message;status.classList.add('error');}
-    finally {if(form.isConnected)button.disabled=false;}
+    finally {authenticating=false;if(form.isConnected)button.disabled=false;}
   });
   async function request(path,options={},retry=true) {
     const session=await ensureSignedIn();
@@ -123,6 +125,19 @@
     sessionStorage.removeItem('activeRole');clearMarketSession();
     document.dispatchEvent(new Event('market-session-changed'));
   }
+  function updateAccountLink() {
+    const link = document.querySelector('.market-account-link');
+    if (!link) return;
+    const signedIn = sources().length > 0;
+    const label = signedIn ? 'My account' : 'Sign in';
+    link.querySelector('.market-account-label').textContent = label;
+    link.href = signedIn ? '/market?sell=1' : '/market?account=login';
+    link.setAttribute('aria-label', signedIn ? 'My Market account' : 'Market sign in');
+    link.title = signedIn ? 'My Market account' : 'Market sign in';
+    link.toggleAttribute('data-open-sell', signedIn);
+  }
+  document.addEventListener('market-session-changed', updateAccountLink);
+  updateAccountLink();
   window.ArounusMarketAuth={ensureSignedIn,request,signOut};
   const accountParams=new URLSearchParams(location.search);
   if(['login','register'].includes(accountParams.get('account'))){
@@ -133,7 +148,7 @@
       const url=new URL(location.href);url.searchParams.delete('account');
       history.replaceState(history.state,'',url.pathname+url.search+url.hash);
     };
-    if(document.readyState==='complete')openAccountForm();
-    else window.addEventListener('load',openAccountForm,{once:true});
+    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',openAccountForm,{once:true});
+    else openAccountForm();
   }
 })();

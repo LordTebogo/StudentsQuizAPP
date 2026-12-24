@@ -12,7 +12,7 @@ body #guestChoices.entry-shell { width: min(100%, 420px); max-width: 420px; marg
 #guestChoices .entry-secondary-links { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 12px; margin-top: 8px; }
 #guestChoices .entry-secondary-links a { display: inline-flex; align-items: center; min-height: 44px; padding: 4px 0; font-size: 12px; font-weight: 600; color: #087f70; text-underline-offset: 3px; }
 #guestChoices .entry-choice-label { margin: 0 0 12px; color: #526b65; font-size: 13px; }
-#guestChoices .entry-role-tabs { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; margin: 0 0 18px; }
+#guestChoices .entry-role-tabs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; margin: 0 0 18px; }
 #guestChoices .entry-role-tabs .entry-tab { min-height: 44px; margin: 0; padding: 8px 5px; border-radius: 8px; font-size: 12px; }
 #guestChoices [hidden] { display: none !important; }
 #guestChoices .entry-message { margin-top: 0; }
@@ -31,3 +31,19 @@ body #welcome:not(.dashboard-mode) > header.top { box-sizing: border-box; displa
 #welcome:not(.dashboard-mode) > header.top #installAppBtn::before { content: none; }
 #welcome:not(.dashboard-mode) > header.top .compact-install-label { display: none; }
 @media (max-width: 560px) { body #guestChoices.entry-shell { margin: 18px auto; padding: 20px; } }
+
+#guestChoices .entry-heading .entry-service { margin: 0 0 5px; color: #087f70; font-size: 13px; font-weight: 700; }
+#guestChoices .entry-market-link { margin: 14px 0 0; padding-top: 13px; border-top: 1px solid #d9e7df; color: #526b65; font-size: 12px; line-height: 1.5; }
+#guestChoices .entry-market-link a { color: #087f70; font-weight: 700; }
+/* A light form surface needs its own readable labels and button contrast. */
+body #guestChoices .entry-form label,
+body #guestChoices [data-module-picker] label,
+body #guestChoices .entry-details summary { color: #29463d; }
+body #guestChoices .entry-form input,
+body #guestChoices .entry-form select,
+body #guestChoices .entry-form textarea { color: #19312e; }
+body #guestChoices .entry-form button[type="submit"],
+body #guestChoices .entry-role-tabs .entry-tab.active { color: #fff !important; background: #087466 !important; border-color: #087466 !important; }
+body #guestChoices .entry-form .field-hint { color: #50675f; }
+body #guestChoices .entry-form .field-error { color: #a4231a; }
+#welcome:not(.dashboard-mode) ~ .arounus-footer :is(h2, .arounus-footer__contact-link small) { color: #d4e1eb; }

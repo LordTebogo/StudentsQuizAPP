@@ -12,7 +12,7 @@ function setup(name, marker, query = '') {
   const dom = new JSDOM(html, { url: 'https://arounus.test/learning' + query,
     runScripts: 'outside-only', virtualConsole: new VirtualConsole() });
   const script = [...dom.window.document.scripts].find(s => s.textContent.includes(marker));
-  dom.window.eval(script.textContent);
+  dom.window.eval(name === 'academics.html' ? read('learning-auth.js') : script.textContent);
   return dom;
 }
 
@@ -28,54 +28,64 @@ test('all changed page scripts parse', () => {
   }
 });
 
-test('sign-in is role-free and registration asks for the account type first', () => {
+test('Learning includes a static login form and offers only student and tutor accounts', () => {
+  const initial = new JSDOM(read('academics.html'));
+  assert.ok(initial.window.document.getElementById('entryIdentifier'));
+  assert.ok(initial.window.document.getElementById('entryPassword'));
+  initial.window.close();
   const dom = setup('academics.html', 'function renderEntry()');
   const {document,KeyboardEvent}=dom.window;
-  assert.equal(document.getElementById('entryRoleChoices').hidden,true);
-  assert.equal(document.querySelectorAll('#entryForm input').length,2);
-  assert.equal(document.querySelector('#entryForm select'),null);
-  assert.equal(document.querySelector('#entryForm [type=submit]').textContent,'Sign in');
-  assert.equal(document.getElementById('entryForgotPassword').getAttribute('href'),'/reset-password');
-  document.getElementById('modeTab-register').click();
   assert.equal(document.getElementById('entryRoleChoices').hidden,false);
-  assert.equal(document.getElementById('entryForm').hidden,true);
-  assert.equal(document.activeElement.id,'roleTab-learner');
+  assert.equal(document.querySelectorAll('#entryForm input').length,2);
+  assert.equal(document.querySelector('#entryForm [type=submit]').textContent,'Sign in');
+  assert.equal(document.getElementById('entryForgotPassword').getAttribute('href'),'/reset-password?role=learner&from=learning');
+  assert.equal(document.getElementById('roleTab-advertiser'),null);
+  document.getElementById('modeTab-register').click();
+  assert.equal(document.getElementById('entryForm').hidden,false);
+  assert.ok(document.getElementById('entryUsername'));
   const student=document.getElementById('roleTab-learner');
   student.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
   assert.equal(document.activeElement.id,'roleTab-lecturer');
   assert.equal(document.getElementById('roleTab-lecturer').getAttribute('aria-selected'),'true');
-  assert.equal(document.getElementById('entryForm').getAttribute('aria-labelledby'),'roleTab-lecturer');
-  document.getElementById('roleTab-advertiser').click();
-  assert.ok(document.getElementById('entryPhone'));
-  assert.equal(document.getElementById('entryHeading').textContent,'Create advertiser account');
+  assert.equal(document.getElementById('entryHeading').textContent,'Create tutor account');
   document.getElementById('modeTab-login').click();
-  assert.equal(document.getElementById('entryRoleChoices').hidden,true);
+  assert.equal(document.getElementById('entryRoleChoices').hidden,false);
   assert.equal(document.activeElement.id,'entryIdentifier');
+  assert.equal(document.getElementById('entryIdentifier').type,'email');
   assert.equal(document.querySelectorAll('h1').length,1);
   dom.window.close();
 });
 
-for(const [detected,key,active] of [['student','studentToken','student'],['lecturer','lecturerToken','lecturer'],['landlord','landlordToken','advertiser']]) {
-  test(`one sign-in detects ${detected} and stores the correct session`,async()=>{
-    const dom=setup('academics.html','function renderEntry()');
+for(const [role,key,active,endpoint] of [['learner','studentToken','student','/students/login'],['lecturer','lecturerToken','lecturer','/lecturers/login']]) {
+  test(role+' Learning sign-in uses the correct credentials and session',async()=>{
+    const dom=setup('academics.html','function renderEntry()','?role='+role);
     const {document,Event}=dom.window;let calls=0;
-    document.getElementById('entryIdentifier').value='  person@example.test  ';
+    document.getElementById('entryIdentifier').value='person@example.test';
     document.getElementById('entryPassword').value='short';
     dom.window.sessionStorage.setItem('studentToken','old-session');
     dom.window.sessionStorage.setItem('lecturerToken','old-session');
-    dom.window.fetch=async(url,options)=>{calls++;assert.equal(url,'/marketing/login');assert.deepEqual(JSON.parse(options.body),{identifier:'person@example.test',password:'short'});return {ok:true,json:async()=>({role:detected,token:'detected-session',market_token:'market-session',profile:{full_name:'Person'}})}};
+    dom.window.sessionStorage.setItem('marketToken','old-market');
+    dom.window.fetch=async(url,options)=>{calls++;assert.equal(url,endpoint);assert.deepEqual(JSON.parse(options.body),{[role==='learner'?'identifier':'email']:'person@example.test',password:'short'});return {ok:true,json:async()=>({token:'learning-session'})}};
     document.getElementById('entryForm').dispatchEvent(new Event('submit',{cancelable:true}));
     await tick();
     assert.equal(calls,1);
-    assert.equal(dom.window.sessionStorage.getItem(key),'detected-session');
+    assert.equal(dom.window.sessionStorage.getItem(key),'learning-session');
     assert.equal(dom.window.sessionStorage.getItem('activeRole'),active);
-    assert.equal(dom.window.sessionStorage.getItem('marketSessionSource'),key+':detected-session');
+    assert.equal(dom.window.sessionStorage.getItem('marketToken'),null);
     for(const other of ['studentToken','lecturerToken','landlordToken'].filter(item=>item!==key))assert.equal(dom.window.sessionStorage.getItem(other),null);
     dom.window.close();
   });
 }
 
-test('a rejected unified sign-in keeps the form usable and shows the server message',async()=>{
+test('Learning and Market footer authentication links are explicitly distinct',()=>{
+  const learning=new JSDOM(read('academics.html')).window.document;
+  const market=new JSDOM(read('index.html')).window.document;
+  assert.ok(learning.querySelector('footer a[href="/learning?mode=login"]'));
+  assert.ok(learning.querySelector('footer a[href="/learning?mode=register"]'));
+  assert.ok(market.querySelector('footer a[href="/market?account=login"]'));
+  assert.ok(market.querySelector('footer a[href="/market?account=register"]'));
+});
+test('a rejected Learning sign-in keeps the form usable and shows the server message',async()=>{
   const dom=setup('academics.html','function renderEntry()');const {document,Event}=dom.window;
   document.getElementById('entryIdentifier').value='person@example.test';document.getElementById('entryPassword').value='wrong';
   dom.window.fetch=async()=>({ok:false,json:async()=>({detail:'Email, username or password is incorrect'})});
@@ -112,7 +122,7 @@ test('password reveal works on sign in', () => {
   dom.window.close();
 });
 
-for (const role of ['learner', 'lecturer', 'advertiser']) {
+for (const role of ['learner', 'lecturer']) {
   test(`${role} registration sends confirmation and saves the returned session`, async () => {
     const dom = setup('academics.html', 'function renderEntry()', `?role=${role}&mode=register`);
     const { document, Event } = dom.window;
@@ -121,13 +131,13 @@ for (const role of ['learner', 'lecturer', 'advertiser']) {
       if (document.getElementById(id)) document.getElementById(id).value = value;
     }
     dom.window.fetch = async (url, options) => {
-      assert.equal(url, role === 'learner' ? '/students/register' : role === 'lecturer' ? '/lecturers/register' : '/marketing/landlords/register');
+      assert.equal(url, role === 'learner' ? '/students/register' : '/lecturers/register');
       assert.equal(options.body.get('confirm_password'), 'A-password-123');
       return { ok: true, json: async () => ({ token: 'test-session' }) };
     };
     document.getElementById('entryForm').dispatchEvent(new Event('submit', { cancelable: true }));
     await tick();
-    assert.equal(dom.window.sessionStorage.getItem(role === 'learner' ? 'studentToken' : role === 'lecturer' ? 'lecturerToken' : 'landlordToken'), 'test-session');
+    assert.equal(dom.window.sessionStorage.getItem(role === 'learner' ? 'studentToken' : 'lecturerToken'), 'test-session');
     dom.window.close();
   });
 }
@@ -198,5 +208,13 @@ test('joining or closing the lobby cancels pending camera preview and releases t
   assert.equal(stopped, 1);
   assert.equal(document.getElementById('prejoinVideo').srcObject, null);
   assert.equal(document.getElementById('prejoinStop').hidden, true);
+  dom.window.close();
+});
+
+test('market recovery returns to Market sign in', () => {
+  const dom = setup('reset-password.html','function syncRole()','?role=landlord&from=market');
+  assert.equal(dom.window.document.querySelector('a.reset-back').href,'https://market.arounus.com/?account=login');
+  dom.window.document.querySelector('[data-role="lecturer"]').click();
+  assert.equal(dom.window.document.querySelector('a.reset-back').href,'https://market.arounus.com/?account=login');
   dom.window.close();
 });

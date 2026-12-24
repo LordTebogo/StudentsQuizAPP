@@ -35,5 +35,5 @@ test('offline market fallback rejects cached learning pages', () => {
 test('workspace market links use the explicit market route', () => {
   assert.match(fs.readFileSync('static/student-library.js', 'utf8'), /market\.href = '\/market'/);
   assert.match(fs.readFileSync('static/tutor-library.js', 'utf8'), /market\.href='\/market'/);
-  assert.match(fs.readFileSync('static/academics.html', 'utf8'), /href="\/market" class="btn secondary market-back-link"/);
+  assert.match(fs.readFileSync('static/academics.html', 'utf8'), /href="https:\/\/market\.arounus\.com\/" class="btn secondary market-back-link"/);
 });

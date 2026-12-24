@@ -134,7 +134,7 @@
 </style>
 <script src="/static/app-traffic.js?v=1" defer></script>
 <link rel="stylesheet" href="/static/site-footer.css?v=2">
-<link rel="stylesheet" href="/static/compact-entry.css?v=2">
+<link rel="stylesheet" href="/static/compact-entry.css?v=3">
 <link rel="stylesheet" href="/static/light.css?v=5">
 <link rel="stylesheet" href="/static/arounus-interface.css?v=1">
 <script src="/static/arounus-interface.js?v=1" defer></script>
@@ -148,19 +148,24 @@
 
   <main id="mainContent">
   <section class="entry-shell" id="guestChoices" aria-labelledby="entryHeading">
-    <div class="entry-heading"><h1 id="entryHeading">Sign in</h1></div>
-    <div id="entryRoleChoices" hidden>
-      <p class="entry-choice-label">Which account would you like to create?</p>
+    <div class="entry-heading"><p class="entry-service">Arounus Learning</p><h1 id="entryHeading">Sign in to Learning</h1></div>
+    <div id="entryRoleChoices">
+      <p class="entry-choice-label">Sign in as</p>
       <div class="entry-role-tabs" role="tablist" aria-label="Choose account type">
-        <button class="entry-tab" type="button" role="tab" id="roleTab-learner" aria-controls="accountEntry" aria-selected="false" tabindex="0" data-entry-role="learner">Student</button>
+        <button class="entry-tab active" type="button" role="tab" id="roleTab-learner" aria-controls="accountEntry" aria-selected="true" tabindex="0" data-entry-role="learner">Student</button>
         <button class="entry-tab" type="button" role="tab" id="roleTab-lecturer" aria-controls="accountEntry" aria-selected="false" tabindex="-1" data-entry-role="lecturer">Tutor</button>
-        <button class="entry-tab" type="button" role="tab" id="roleTab-advertiser" aria-controls="accountEntry" aria-selected="false" tabindex="-1" data-entry-role="advertiser">Advertiser</button>
       </div>
     </div>
     <div id="accountEntry" role="region" aria-labelledby="entryHeading">
       <p class="entry-role-note" id="entryRoleNote" hidden></p>
-      <form class="entry-form" id="entryForm" aria-labelledby="entryHeading" novalidate></form>
-      <div class="entry-secondary-links"><a id="entryForgotPassword" href="/reset-password">Forgot password?</a><a id="modeTab-register" href="/learning?mode=register" data-entry-mode="register">Create account</a><a id="modeTab-login" href="/learning" data-entry-mode="login" hidden>Back to sign in</a></div>
+      <form class="entry-form" id="entryForm" aria-labelledby="entryHeading" method="post" novalidate>
+        <div class="field"><label for="entryIdentifier">Username or email</label><input id="entryIdentifier" name="identifier" autocomplete="username" required></div>
+        <div class="field"><label for="entryPassword">Password</label><input id="entryPassword" name="password" type="password" autocomplete="current-password" required></div>
+        <button class="btn" type="submit" disabled>Sign in</button>
+      </form>
+      <noscript><p>Enable JavaScript to sign in or create an account.</p></noscript>
+      <div class="entry-secondary-links"><a id="entryForgotPassword" href="/reset-password?role=learner&amp;from=learning">Forgot password?</a><a id="modeTab-register" href="/learning?mode=register" data-entry-mode="register">Create account</a><a id="modeTab-login" href="/learning" data-entry-mode="login" hidden>Back to sign in</a></div>
+      <p class="entry-market-link">Looking to buy, rent or sell? <a href="https://market.arounus.com/?account=login">Go to Market sign in</a></p>
       <div class="entry-message" id="entryMessage" role="status" aria-live="polite" tabindex="-1"></div>
     </div>
   </section>
@@ -172,7 +177,6 @@
   <section class="card hidden" id="studentPortal"><span class="kicker">Learner account active</span><h2>Your learner workspace</h2><p class="muted">Your quizzes, lessons, posts, and private notifications in one place.</p><div class="role-grid"><a class="role-card" href="/students"><h3>Quizzes &amp; scripts</h3><p>Take assessments and download your work.</p></a><a class="role-card" href="/students/lessons"><h3>Video lessons</h3><p>Learn at your pace and answer lesson questions.</p></a><a class="role-card" href="/community"><h3>Posts</h3><p>Read posts and view tags.</p></a><a class="role-card" href="/tools/media"><h3>Compress media</h3><p>Reduce image and video files on your device.</p></a></div><button class="btn secondary" id="studentSignOut">Sign out</button></section>
   <aside class="home-inbox hidden" id="homeInbox"><h3>Messages &amp; mentions</h3><div id="homeInboxList"></div></aside>
   <section class="card hidden" id="lecturerPortal"><span class="kicker">Tutor account active</span><h2>Your tutor workspace</h2><p class="muted">Only tutor tools are shown here.</p><div class="role-grid"><a class="role-card" href="/lecturers"><h3>Quizzes &amp; marking</h3></a><a class="role-card" href="/lecturers/lessons"><h3>Video lessons</h3></a><a class="role-card" href="/tools/media"><h3>Compress media</h3><p>Reduce image and video files on your device.</p></a></div><button class="btn secondary" id="lecturerSignOut">Sign out</button></section>
-  <section class="card hidden" id="advertiserPortal"><span class="kicker">Advertiser account active</span><h2>Your advertiser workspace</h2><p class="muted">Manage accommodation, services and sales from the local market.</p><div class="role-grid"><a class="role-card" href="/market?sell=1"><h3>Open local market</h3><p>Manage listings and submit reviewed offers.</p></a></div><button class="btn secondary" id="advertiserSignOut">Sign out</button></section>
 </main>
 </div>
 <footer class="site-footer arounus-footer" aria-label="Arounus footer">
@@ -184,12 +188,12 @@
     </div>
     <nav class="arounus-footer__links" aria-label="Explore Arounus">
       <h2>Explore</h2>
-      <a href="/market">Local market</a>
+      <a href="https://market.arounus.com/">Local market</a>
       <a href="/?saved=1">Saved listings</a>
       <a href="/learning">Learning</a>
       <a href="/about">About us</a>
-      <a href="/?account=login">Sign in</a>
-      <a href="/?account=register">Sign up</a>
+      <a href="/learning?mode=login">Learning sign in</a>
+      <a href="/learning?mode=register">Learning sign up</a>
       <a href="/?sell=1" data-open-sell>Sell or list</a>
       <a href="/?tour=1">How to use Arounus</a>
       <a href="/trust#support">Help &amp; support</a>
@@ -203,332 +207,13 @@
   <div class="arounus-footer__bottom"><span>© Arounus by Bioscientist</span><nav aria-label="Policies and safety"><a href="/trust#privacy">Privacy</a><a href="/trust#terms">Terms</a><a href="/trust#popia">POPIA</a><a href="/trust#safety">Safety</a></nav><!-- install-app --></div>
 </footer>
 <p class="install-hint" id="installHint" aria-live="polite">Install for faster access and a full-screen app experience. Online access is still required for current content.</p>
-<script>
-  (() => {
-    const roleTabs = [...document.querySelectorAll('[data-entry-role]')];
-    const modeTabs = [...document.querySelectorAll('[data-entry-mode]')];
-    const form = document.getElementById('entryForm');
-    const roleChoices = document.getElementById('entryRoleChoices');
-    const heading = document.getElementById('entryHeading');
-    const note = document.getElementById('entryRoleNote');
-    const message = document.getElementById('entryMessage');
-    const panel = document.getElementById('accountEntry');
-    if (!form) return;
-
-    const params = new URLSearchParams(location.search);
-    let role = ['learner', 'lecturer', 'advertiser'].includes(params.get('role')) ? params.get('role') : null;
-    let mode = (params.get('mode') === 'register' || location.hash === '#register') ? 'register' : 'login';
-
-    const esc = value => { const d = document.createElement('div'); d.textContent = value ?? ''; return d.innerHTML; };
-
-    function setStatus(text, kind = 'ok') {
-      message.innerHTML = text ? `<div class="ui-status ${kind}">${esc(text)}</div>` : '';
-      if (text) message.focus({ preventScroll: true });
-    }
-
-    function clearErrors() {
-      form.querySelectorAll('[aria-invalid="true"]').forEach(el => {
-        el.removeAttribute('aria-invalid');
-        const err = document.getElementById(el.id + '-error');
-        if (err) err.textContent = '';
-      });
-    }
-
-    function setError(el, msg) {
-      if (!el) return;
-      el.setAttribute('aria-invalid', 'true');
-      let err = document.getElementById(el.id + '-error');
-      if (!err) {
-        err = document.createElement('span');
-        err.className = 'field-error';
-        err.id = el.id + '-error';
-        err.setAttribute('role', 'alert');
-        el.insertAdjacentElement('afterend', err);
-      }
-      err.textContent = msg;
-      const described = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
-      if (!described.includes(err.id)) {
-        described.push(err.id);
-        el.setAttribute('aria-describedby', described.join(' '));
-      }
-    }
-
-    function field({ id, name, label, type = 'text', autocomplete = '', required = false, hint = '', extra = '', value = '' }) {
-      const hintId = hint ? `${id}-hint` : '';
-      return `<div class="field">
-        <label for="${id}">${label}${required ? ' <span aria-hidden="true">*</span>' : ''}</label>
-        <input id="${id}" name="${name}" type="${type}"${autocomplete ? ` autocomplete="${autocomplete}"` : ''}${required ? ' required aria-required="true"' : ''}${hintId ? ` aria-describedby="${hintId}"` : ''}${extra ? ' ' + extra : ''} value="${esc(value)}">
-        ${hint ? `<span class="field-hint" id="${hintId}">${hint}</span>` : ''}
-        <span class="field-error" id="${id}-error" role="alert"></span>
-      </div>`;
-    }
-
-    function passwordField({ id = 'entryPassword', name = 'password', label = 'Password', autocomplete = 'new-password', required = true, hint = '', withStrength = false }) {
-      return `<div class="field">
-        <label for="${id}">${label}${required ? ' <span aria-hidden="true">*</span>' : ''}</label>
-        <span class="pw-wrap">
-          <input id="${id}" name="${name}" type="password"${autocomplete ? ` autocomplete="${autocomplete}"` : ''}${required ? ` required aria-required="true"${autocomplete === 'new-password' ? ' minlength="8"' : ''}` : ''}${hint ? ` aria-describedby="${id}-hint"` : ''}>
-          <button type="button" class="pw-toggle" data-pw-toggle="${id}" aria-controls="${id}" aria-pressed="false">Show</button>
-        </span>
-        ${hint ? `<span class="field-hint" id="${id}-hint">${hint}</span>` : ''}
-        ${withStrength ? `<span class="pw-strength" data-strength-for="${id}" data-score="0" aria-hidden="true"><span></span><span></span><span></span><span></span></span><span class="pw-strength-label" data-strength-label-for="${id}"></span>` : ''}
-        <span class="field-error" id="${id}-error" role="alert"></span>
-      </div>`;
-    }
-
-    const optionalDetails = (title, bioLabel) => `<details class="entry-details"><summary>${title}</summary>
-      <div class="field"><label for="entryPhone">Phone</label><input id="entryPhone" name="phone" type="tel" autocomplete="tel"></div>
-      <div class="field"><label for="entryInstitution">Institution</label><input id="entryInstitution" name="institution" autocomplete="organization"></div>
-      <div class="field"><label for="entryBio">${bioLabel}</label><textarea id="entryBio" name="bio" rows="3"></textarea></div>
-      <div class="field"><label for="entryImage">Profile picture</label><input id="entryImage" name="profile_image" type="file" accept="image/*"></div>
-    </details>`;
-
-    function renderEntry() {
-      clearErrors();
-      setStatus('');
-      roleTabs.forEach(tab => {
-        const active = tab.dataset.entryRole === role;
-        tab.classList.toggle('active', active);
-        tab.setAttribute('aria-selected', String(active));
-        tab.tabIndex = active || (!role && tab === roleTabs[0]) ? 0 : -1;
-      });
-      const registering = mode === 'register';
-      const roleLabel = role === 'learner' ? 'student' : role === 'lecturer' ? 'tutor' : 'advertiser';
-      heading.textContent = registering ? (role ? `Create ${roleLabel} account` : 'Create account') : 'Sign in';
-      roleChoices.hidden = !registering;
-      document.getElementById('entryForgotPassword').hidden = registering;
-      document.getElementById('modeTab-register').hidden = registering;
-      document.getElementById('modeTab-login').hidden = !registering;
-      form.hidden = registering && !role;
-      panel.setAttribute('aria-labelledby', 'entryHeading');
-      form.setAttribute('aria-labelledby', registering && role ? `roleTab-${role}` : 'entryHeading');
-      note.hidden = true;
-      note.textContent = '';
-      if (registering && !role) { form.replaceChildren(); return; }
-      if (!registering) {
-        form.innerHTML = `${field({id:'entryIdentifier',name:'identifier',label:'Username or email',autocomplete:'username',required:true})}
-          ${passwordField({autocomplete:'current-password'})}
-          <button class="btn" type="submit">Sign in</button>`;
-        wirePasswordToggles();
-        return;
-      }
-
-      const password = passwordField({ hint: 'At least 8 characters. A mix of words, numbers and symbols is stronger.', withStrength: true });
-      const confirm = passwordField({ id: 'entryConfirmPassword', name: 'confirm_password', label: 'Confirm password', hint: 'Type the same password again.' });
-
-      if (role === 'learner') {
-        form.innerHTML = `
-          ${field({ id: 'entryUsername', name: 'username', label: 'Unique username', autocomplete: 'username', required: true,
-                    hint: '3–40 characters. Letters, numbers, dots, underscores or hyphens.',
-                    extra: 'pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{2,39}" title="3–40 characters: letters, numbers, dot, underscore or hyphen"' })}
-          ${field({ id: 'entryFullName', name: 'full_name', label: 'Full name', autocomplete: 'name', required: true })}
-          ${field({ id: 'entryEmail', name: 'email', label: 'Email', type: 'email', autocomplete: 'email', required: true })}
-          ${password}
-          ${confirm}
-          ${optionalDetails('Optional profile details', 'About you')}
-          <button class="btn" type="submit">Create student account</button>`;
-      } else if (role === 'lecturer') {
-        form.innerHTML = `
-          ${field({ id: 'entryFullName', name: 'full_name', label: 'Full name', autocomplete: 'name', required: true })}
-          ${field({ id: 'entryEmail', name: 'email', label: 'Email', type: 'email', autocomplete: 'email', required: true })}
-          ${password}
-          ${confirm}
-          <div data-module-picker></div>
-          ${optionalDetails('Optional professional details', 'Professional bio')}
-          <button class="btn" type="submit">Create tutor account</button>`;
-      } else {
-        form.innerHTML = `
-          ${field({ id: 'entryFullName', name: 'full_name', label: 'Full name', autocomplete: 'name', required: true })}
-          ${field({ id: 'entryEmail', name: 'email', label: 'Email', type: 'email', autocomplete: 'email', required: true })}
-          ${field({ id: 'entryPhone', name: 'phone', label: 'Contact number', type: 'tel', autocomplete: 'tel', required: true })}
-          ${field({ id: 'entryBusiness', name: 'business_name', label: 'Business or service name', autocomplete: 'organization' })}<label>Profile type<select name="provider_type"><option value="residence">Landlord</option><option value="agent">Room agent</option><option value="other">Other provider</option></select></label>
-          ${password}
-          ${confirm}
-          <button class="btn" type="submit">Create advertiser account</button>`;
-      }
-      wirePasswordToggles();
-    }
-
-    function wirePasswordToggles() {
-      form.querySelectorAll('[data-pw-toggle]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const input = document.getElementById(btn.dataset.pwToggle);
-          if (!input) return;
-          const show = input.type === 'password';
-          input.type = show ? 'text' : 'password';
-          btn.textContent = show ? 'Hide' : 'Show';
-          btn.setAttribute('aria-pressed', String(show));
-        });
-      });
-      form.querySelectorAll('[data-strength-for]').forEach(meter => {
-        const input = document.getElementById(meter.dataset.strengthFor);
-        const label = form.querySelector(`[data-strength-label-for="${meter.dataset.strengthFor}"]`);
-        if (!input) return;
-        input.addEventListener('input', () => {
-          const score = passwordScore(input.value);
-          meter.dataset.score = String(score);
-          if (label) label.textContent = input.value ? ['Too short', 'Weak', 'Fair', 'Good', 'Strong'][score] : '';
-        });
-      });
-    }
-
-    function passwordScore(value) {
-      if (!value) return 0;
-      if (value.length < 8) return 1;
-      let score = 1;
-      if (/[a-z]/.test(value) && /[A-Z]/.test(value)) score++;
-      if (/\d/.test(value)) score++;
-      if (/[^A-Za-z0-9]/.test(value) || value.length >= 14) score++;
-      return Math.min(score, 4);
-    }
-
-    async function request(path, options) {
-      const response = await fetch(path, options);
-      const data = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(data?.detail || 'The request could not be completed. Please try again.');
-      return data;
-    }
-
-    function validate() {
-      clearErrors();
-      const firstInvalid = [];
-      const fail = (el, msg) => { if (el) { setError(el, msg); firstInvalid.push(el); } };
-
-      form.querySelectorAll('[required]').forEach(el => {
-        if (!el.value || !String(el.value).trim()) fail(el, 'This field is required.');
-      });
-      const email = form.querySelector('input[type="email"]');
-      if (email && email.value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())) fail(email, 'Enter a valid email address.');
-
-      const username = form.querySelector('#entryUsername');
-      if (username && username.value && !/^[A-Za-z0-9][A-Za-z0-9._-]{2,39}$/.test(username.value.trim())) {
-        fail(username, 'Use 3–40 letters, numbers, dots, underscores or hyphens, starting with a letter or number.');
-      }
-
-      const pw = form.querySelector('#entryPassword');
-      if (mode === 'register' && pw && pw.value && pw.value.length < 8) fail(pw, 'Use at least 8 characters.');
-      const confirm = form.querySelector('#entryConfirmPassword');
-      if (pw && confirm && confirm.value && pw.value !== confirm.value) fail(confirm, 'The passwords do not match.');
-
-      if (firstInvalid.length) {
-        setStatus(`Please fix ${firstInvalid.length} field${firstInvalid.length > 1 ? 's' : ''} below.`, 'error');
-        firstInvalid[0].focus();
-        return false;
-      }
-      return true;
-    }
-
-    function storeSession(kind, result) {
-      sessionStorage.removeItem('studentToken');
-      sessionStorage.removeItem('lecturerToken');
-      sessionStorage.removeItem('landlordToken');
-      ['marketToken','marketSessionSource','marketProfile'].forEach(key => sessionStorage.removeItem(key));
-      if (result.market_token) {
-        const key = kind === 'learner' ? 'studentToken' : kind === 'lecturer' ? 'lecturerToken' : 'landlordToken';
-        sessionStorage.setItem('marketToken', result.market_token);
-        sessionStorage.setItem('marketSessionSource', `${key}:${result.token}`);
-        sessionStorage.setItem('marketProfile', JSON.stringify(result.profile || {}));
-      }
-      if (kind === 'learner') {
-        sessionStorage.setItem('studentToken', result.token);
-        sessionStorage.setItem('activeRole', 'student');
-        const dest = (window.NucleoLiveInvite && NucleoLiveInvite.postLoginUrl) ? NucleoLiveInvite.postLoginUrl(location) : '/students';
-        location.href = dest;
-      } else if (kind === 'lecturer') {
-        sessionStorage.setItem('lecturerToken', result.token);
-        sessionStorage.setItem('activeRole', 'lecturer');
-        location.href = '/lecturers';
-      } else {
-        sessionStorage.setItem('landlordToken', result.token);
-        sessionStorage.setItem('activeRole', 'advertiser');
-        location.href = '/market?sell=1';
-      }
-    }
-
-    function selectRole(tab) {
-      role = tab.dataset.entryRole;
-      renderEntry();
-      const first = form.querySelector('input, select, button');
-      if (first) first.focus();
-    }
-    function selectMode(tab) {
-      mode = tab.dataset.entryMode;
-      if (mode === 'register') role = null;
-      renderEntry();
-      const first = form.hidden ? roleTabs[0] : form.querySelector('input, select, button');
-      if (first) first.focus();
-      document.getElementById('guestChoices').scrollIntoView?.({block:'start',behavior:'auto'});
-    }
-
-    function wireTabs(tabs, onSelect) {
-      tabs.forEach((tab, index) => {
-        tab.addEventListener('click', () => onSelect(tab));
-        tab.addEventListener('keydown', event => {
-          const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-          if (event.key === 'Home') { event.preventDefault(); onSelect(tabs[0]); tabs[0].focus(); }
-          else if (event.key === 'End') { event.preventDefault(); const last = tabs[tabs.length - 1]; onSelect(last); last.focus(); }
-          else if (step) { event.preventDefault(); const next = tabs[(index + step + tabs.length) % tabs.length]; onSelect(next); next.focus(); }
-        });
-      });
-    }
-
-    wireTabs(roleTabs, selectRole);
-    modeTabs.forEach(link => link.addEventListener('click', event => { event.preventDefault(); selectMode(link); }));
-
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      if (mode === 'register' && !role) { roleTabs[0].focus(); return; }
-      if (!validate()) return;
-      const submit = form.querySelector('button[type="submit"]');
-      if (submit) submit.disabled = true;
-      setStatus(mode === 'login' ? 'Signing you in…' : 'Creating your account…');
-      try {
-        if (mode === 'login') {
-          const values = Object.fromEntries(new FormData(form));
-          const result = await request('/marketing/login', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({identifier:values.identifier.trim(),password:values.password})});
-          const detectedRole = {student:'learner',lecturer:'lecturer',landlord:'advertiser'}[result.role];
-          if (!detectedRole || !result.token) throw new Error('Sign in could not be completed. Please try again.');
-          storeSession(detectedRole, result);
-          return;
-        }
-
-        const data = new FormData(form);
-        let result;
-        if (role === 'learner') result = await request('/students/register', { method: 'POST', body: data });
-        else if (role === 'lecturer') { data.set('module_codes', (window.ArounusModulePicker?.selected(form) || []).join(',')); result = await request('/lecturers/register', { method: 'POST', body: data }); }
-        else result = await request('/marketing/landlords/register', { method: 'POST', body: data });
-
-        if (result && result.token) {
-          setStatus('Account created. Taking you to your workspace…', 'ok');
-          storeSession(role, result);
-          return;
-        }
-        // Fallback for older backends that did not return a token.
-        mode = 'login';
-        renderEntry();
-        const identifier = form.querySelector('#entryIdentifier');
-        const emailInput = form.querySelector('#entryEmail');
-        if (identifier) identifier.value = data.get('username') || data.get('email');
-        if (emailInput) emailInput.value = data.get('email');
-        setStatus(result.message || 'Account created. Please sign in.', 'ok');
-      } catch (error) {
-        setStatus(error.message, 'error');
-      } finally {
-        if (submit && document.body.contains(submit)) submit.disabled = false;
-      }
-    });
-
-    renderEntry();
-  })();
-</script>
+<script src="/static/learning-auth.js?v=1"></script>
 <script>
   let homeHasStudent = sessionStorage.getItem('studentToken');
   let homeHasLecturer = sessionStorage.getItem('lecturerToken');
-  let homeHasAdvertiser = sessionStorage.getItem('landlordToken');
   const preferredRole = sessionStorage.getItem('activeRole');
   if (homeHasStudent && homeHasLecturer) { if (preferredRole === 'student') { sessionStorage.removeItem('lecturerToken'); homeHasLecturer = null; } else { sessionStorage.removeItem('studentToken'); homeHasStudent = null; sessionStorage.setItem('activeRole','lecturer'); } }
-  if(homeHasAdvertiser&&preferredRole==='advertiser'){sessionStorage.removeItem('studentToken');sessionStorage.removeItem('lecturerToken');homeHasStudent=null;homeHasLecturer=null}else if(homeHasStudent||homeHasLecturer){sessionStorage.removeItem('landlordToken');homeHasAdvertiser=null}
-  if (homeHasStudent || homeHasLecturer || homeHasAdvertiser) document.getElementById('welcome').classList.add('dashboard-mode');
+  if (homeHasStudent || homeHasLecturer) document.getElementById('welcome').classList.add('dashboard-mode');
   if (homeHasStudent) {
     const portal = document.getElementById('studentPortal');
     const grid = portal && portal.querySelector('.role-grid');
@@ -546,17 +231,14 @@
 <script>
   const studentToken = sessionStorage.getItem('studentToken');
   const lecturerToken = sessionStorage.getItem('lecturerToken');
-  const advertiserToken = sessionStorage.getItem('landlordToken');
   const guest = document.getElementById('guestChoices');
   const escapeHome = value => { const element=document.createElement('div'); element.textContent=value ?? ''; return element.innerHTML; };
   async function studentApi(path) { const response=await fetch(path,{headers:{'X-Student-Token':studentToken}}); const data=await response.json().catch(()=>null); if(!response.ok) throw new Error(data?.detail || 'Could not load messages'); return data; }
   function loadHomeInbox() { window.openHomeChats?.(); }
   if (studentToken) { guest.classList.add('hidden'); document.getElementById('studentPortal').classList.remove('hidden'); document.getElementById('studentHomeActions').classList.add('active'); studentApi('/student/me').then(profile=>{document.getElementById('homeStudentName').textContent=profile.full_name; if(profile.profile_image_url) document.getElementById('homeStudentAvatar').src=profile.profile_image_url;}); studentApi('/student/messages/unread').then(result=>{const badge=document.getElementById('homeMessageCount'); badge.textContent=result.count || 0; badge.classList.toggle('hidden',!result.count);}).catch(()=>{}); document.getElementById('homeMessagesBtn').addEventListener('click',()=>{location.href='/students/messages'}); }
   else if (lecturerToken) { guest.classList.add('hidden'); document.getElementById('lecturerPortal').classList.remove('hidden'); }
-  else if (advertiserToken) { guest.classList.add('hidden'); document.getElementById('advertiserPortal').classList.remove('hidden'); }
   document.getElementById('studentSignOut').addEventListener('click', () => { sessionStorage.removeItem('studentToken'); location.reload(); });
   document.getElementById('lecturerSignOut').addEventListener('click', () => { sessionStorage.removeItem('lecturerToken'); location.reload(); });
-  document.getElementById('advertiserSignOut').addEventListener('click', () => { sessionStorage.removeItem('landlordToken'); location.reload(); });
   const avatar = document.getElementById('homeStudentAvatar');
   const actionBar = document.getElementById('studentHomeActions');
   const profileMenu = document.createElement('div'); profileMenu.className='home-profile-menu hidden'; profileMenu.innerHTML='<button type="button" id="menuEditProfile">Edit profile</button><button type="button" id="menuSignOut">Sign out</button>';
