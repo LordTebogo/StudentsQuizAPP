@@ -1,6 +1,7 @@
-"""Private chat attachments and their playback-based retention."""
+"""Private chat attachments and their opened and unopened retention limits."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import logging
 import time
@@ -8,13 +9,14 @@ import time
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
 from PIL import Image, UnidentifiedImageError
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import undefer
 
 from models import DirectMessage, DirectMessageMedia
 
 
 MEDIA_LIFETIME_MS = 3 * 60 * 60 * 1000
+UNOPENED_MEDIA_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
 MEDIA_LIMITS = {"voice": 4 * 1024 * 1024, "video": 16 * 1024 * 1024, "image": 8 * 1024 * 1024}
 MEDIA_LABELS = {"voice": "Voice note", "video": "Video", "image": "Photo"}
 MAX_PHOTO_DIMENSION = 2048
@@ -66,9 +68,23 @@ async def read_upload(request: Request, kind: str):
     return DirectMessageMedia(kind=kind, mime_type=mime, data=payload)
 
 
+def _expired_media(now):
+    # Media messages are created with a UTC ISO timestamp on the parent message.
+    # Normalise the legacy UTC Z suffix and compare at microsecond precision.
+    cutoff = (datetime(1970, 1, 1, tzinfo=timezone.utc) +
+              timedelta(milliseconds=now - UNOPENED_MEDIA_LIFETIME_MS)).isoformat(timespec="microseconds")
+    old_messages = select(DirectMessage.id).where(
+        func.replace(DirectMessage.created_at, "Z", "+00:00") <= cutoff
+    ).correlate(None)
+    return or_(
+        and_(DirectMessageMedia.expires_at.is_not(None), DirectMessageMedia.expires_at <= now),
+        and_(DirectMessageMedia.expires_at.is_(None), DirectMessageMedia.message_id.in_(old_messages)),
+    )
+
+
 def visible_messages(db):
     return db.query(DirectMessage).filter(
-        ~DirectMessage.media.has(DirectMessageMedia.expires_at <= now_ms())
+        ~DirectMessage.media.has(_expired_media(now_ms()))
     )
 
 
@@ -86,16 +102,19 @@ def open_attachment(db, media_id, aliases, market_only=False):
         raise HTTPException(404, "This media message is unavailable.")
 
     if incoming and not outgoing and row.media.expires_at is None:
+        # Only an open before the unopened deadline can start the three-hour timer.
         # The first recipient open wins, including concurrent opens from two devices.
+        opened_at = now_ms()
         db.query(DirectMessageMedia).filter(
-            DirectMessageMedia.id == media_id, DirectMessageMedia.expires_at.is_(None)
-        ).update({DirectMessageMedia.expires_at: now_ms() + MEDIA_LIFETIME_MS}, synchronize_session=False)
+            DirectMessageMedia.id == media_id, DirectMessageMedia.expires_at.is_(None),
+            ~_expired_media(opened_at),
+        ).update({DirectMessageMedia.expires_at: opened_at + MEDIA_LIFETIME_MS}, synchronize_session=False)
         db.commit()
     attachment = (
         db.query(DirectMessageMedia)
         .filter(
             DirectMessageMedia.id == media_id,
-            or_(DirectMessageMedia.expires_at.is_(None), DirectMessageMedia.expires_at > now_ms()),
+            ~_expired_media(now_ms()),
         )
         .options(undefer(DirectMessageMedia.data))
         .populate_existing()
@@ -114,13 +133,22 @@ def open_attachment(db, media_id, aliases, market_only=False):
 
 
 def purge_expired_media(session_factory):
-    """Remove messages and payloads in the same transaction."""
+    """Delete expired media bytes and their parent messages in one transaction."""
     now = now_ms()
     with session_factory.begin() as db:
-        expired = select(DirectMessageMedia.message_id).where(DirectMessageMedia.expires_at <= now)
-        deleted = db.query(DirectMessage).filter(DirectMessage.id.in_(expired)).delete(synchronize_session=False)
-        # PostgreSQL cascades. This also clears payloads on SQLite with foreign keys off.
-        db.query(DirectMessageMedia).filter(DirectMessageMedia.expires_at <= now).delete(synchronize_session=False)
+        # Delete only rows still expired when the delete acquires the row lock.
+        # If a valid recipient open wins the race, its new deadline protects it.
+        # Both PostgreSQL and the supported SQLite version support RETURNING.
+        message_ids = db.execute(
+            delete(DirectMessageMedia).where(_expired_media(now))
+            .returning(DirectMessageMedia.message_id)
+            .execution_options(synchronize_session=False)
+        ).scalars().all()
+        deleted = 0
+        for offset in range(0, len(message_ids), 500):
+            deleted += db.query(DirectMessage).filter(
+                DirectMessage.id.in_(message_ids[offset:offset + 500])
+            ).delete(synchronize_session=False)
         return deleted
 
 
