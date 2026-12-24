@@ -283,6 +283,8 @@
   const restorePath = () => {
     const params = new URLSearchParams(location.search), code = params.get('module');
     if (!code || !state.modules.some(item => item.module_code === code)) {home(false);return;}
+    const quizId = Number(params.get('quiz')) || null;
+    if (quizId) return openModule(code, {section:'quizzes', push:false}).then(()=>loadQuiz(quizId));
     const tutorId = Number(params.get('tutor')) || null;
     const section = ['quizzes','tests','exams','lessons'].includes(params.get('section')) ? params.get('section') : null;
     const sub = section ? params.get('folder') : null;

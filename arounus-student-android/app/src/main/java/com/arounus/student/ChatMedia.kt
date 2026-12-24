@@ -34,6 +34,7 @@ internal class ChatMedia(
     private val base: String,
     private val session: () -> String,
     private val status: (String) -> Unit,
+    private val role: () -> String = { "student" },
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val directory = File(activity.cacheDir, "chat-recordings-${activity.javaClass.simpleName}").apply { mkdirs() }
@@ -259,7 +260,7 @@ internal class ChatMedia(
         thread {
             val result = runCatching {
                 val bytes = source().use { boundedRead(it, attachmentLimit(kind)) }
-                val path = "/student/messages/media?recipient_type=${Uri.encode(recipientType)}&recipient_id=$recipientId&kind=$kind&is_anonymous=$anonymous"
+                val path = "/${role()}/messages/media?recipient_type=${Uri.encode(recipientType)}&recipient_id=$recipientId&kind=$kind&is_anonymous=$anonymous"
                 exchange(path, mime = mime, data = bytes) { Unit }
             }
             cleanup()
@@ -277,7 +278,7 @@ internal class ChatMedia(
         status("Opening…")
         thread {
             val result = runCatching {
-                exchange("/student/messages/media/${Uri.encode(id)}/open") { connection ->
+                exchange("/${role()}/messages/media/${Uri.encode(id)}/open") { connection ->
                     val remaining = connection.getHeaderField("X-Message-Media-Ttl-Ms")?.toLongOrNull()
                     val expiry = remaining?.let { SystemClock.elapsedRealtime() + it }
                     val bytes = connection.inputStream.use { boundedRead(it, attachmentLimit(kind)) }
@@ -426,7 +427,7 @@ internal class ChatMedia(
             readTimeout = 20000
             useCaches = false
             instanceFollowRedirects = false
-            setRequestProperty("X-Student-Token", session())
+            setRequestProperty(if (role() == "lecturer") "X-Lecturer-Token" else "X-Student-Token", session())
             if (peer != null) setRequestProperty("X-Live-Peer-Id", peer)
             if (data != null) {
                 doOutput = true

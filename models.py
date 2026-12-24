@@ -194,6 +194,46 @@ class DirectMessageMedia(Base):
     data = deferred(Column(LargeBinary, nullable=False))
 
 
+class ChatGroup(Base):
+    """A private learning chat with membership controlled by its group admins."""
+    __tablename__ = "chat_groups"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(80), nullable=False)
+    module_code = Column(String(64), nullable=False, default="", index=True)
+    created_at = Column(String, nullable=False)
+    updated_at = Column(String, nullable=False)
+    members = relationship("ChatGroupMember", back_populates="group", cascade="all, delete-orphan")
+    messages = relationship("ChatGroupMessage", back_populates="group", cascade="all, delete-orphan")
+
+
+class ChatGroupMember(Base):
+    """A student, lecturer or platform admin who can read a group."""
+    __tablename__ = "chat_group_members"
+    __table_args__ = (UniqueConstraint("group_id", "member_type", "member_id", name="chat_group_member_unique"),)
+
+    id = Column(Integer, primary_key=True)
+    group_id = Column(Integer, ForeignKey("chat_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    member_type = Column(String(16), nullable=False)
+    member_id = Column(Integer, nullable=False, default=0)
+    is_admin = Column(Boolean, nullable=False, default=False)
+    joined_at = Column(String, nullable=False)
+    group = relationship("ChatGroup", back_populates="members")
+
+
+class ChatGroupMessage(Base):
+    """Message history for a private learning group."""
+    __tablename__ = "chat_group_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    group_id = Column(Integer, ForeignKey("chat_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    sender_type = Column(String(16), nullable=False)
+    sender_id = Column(Integer, nullable=True)
+    content = Column(Text, nullable=False)
+    created_at = Column(String, nullable=False)
+    group = relationship("ChatGroup", back_populates="messages")
+
+
 class PushSubscription(Base):
     """A browser/device push subscription belonging to one student account."""
     __tablename__ = "push_subscriptions"

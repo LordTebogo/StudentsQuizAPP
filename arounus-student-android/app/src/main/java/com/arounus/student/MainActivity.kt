@@ -47,7 +47,7 @@ class MainActivity : Activity() {
     private lateinit var bottomBar: LinearLayout
     private lateinit var chatComposer: LinearLayout
     private val chatMedia by lazy {
-        ChatMedia(this, base, { refreshSessionIfNeeded(); token }, ::message)
+        ChatMedia(this, base, { refreshSessionIfNeeded(); token }, ::message, ::chatRolePath)
     }
     private var chatForeground = false
     private var activeLessonPlayer: VideoView? = null
@@ -69,6 +69,9 @@ class MainActivity : Activity() {
     private var restoringRoute = false
     private var similarQuestionOpen = false
     private var backCallback: OnBackInvokedCallback? = null
+    private var accountType = "student"
+    private fun chatRolePath() = if (accountType == "lecturer") "lecturer" else "student"
+    private fun chatTokenHeader() = if (accountType == "lecturer") "X-Lecturer-Token" else "X-Student-Token"
     private var token: String = ""
     private var offlineSession = false
     private lateinit var offlineLibrary: OfflineLibrary
@@ -94,10 +97,10 @@ class MainActivity : Activity() {
     private val draftExecutor = Executors.newSingleThreadExecutor()
     private val ink = Color.rgb(237, 244, 255)
     private val muted = Color.rgb(157, 174, 199)
-    private val baseBlue = Color.rgb(8, 14, 31)
-    private val panel = Color.rgb(18, 28, 51)
-    private val stroke = Color.rgb(42, 58, 86)
-    private val cyan = Color.rgb(93, 239, 225)
+    private val baseBlue = Color.rgb(13, 27, 29)
+    private val panel = Color.rgb(24, 42, 42)
+    private val stroke = Color.rgb(51, 76, 70)
+    private val cyan = Color.rgb(102, 229, 204)
     private val violet = Color.rgb(161, 135, 255)
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     private fun shape(color: Int, radius: Int = 18, outline: Int? = null): GradientDrawable = GradientDrawable().apply {
@@ -115,7 +118,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        token = getSharedPreferences("student", MODE_PRIVATE).getString("token", "") ?: ""
+        val prefs = getSharedPreferences("student", MODE_PRIVATE)
+        accountType = prefs.getString("account_type", "student") ?: "student"
+        token = prefs.getString(if (accountType == "lecturer") "lecturer_token" else "token", "") ?: ""
         activeModule = getSharedPreferences("student", MODE_PRIVATE).getString("active_module", "") ?: ""
         offlineLibrary = OfflineLibrary(this)
         speech = TextToSpeech(this) { status -> if (status == TextToSpeech.SUCCESS) speech?.language = Locale.ENGLISH }
@@ -309,6 +314,13 @@ class MainActivity : Activity() {
         fun entry(symbol: String, label: String, action: () -> Unit) {
             drawer.addView(text("$symbol    $label", 17f, ink).apply { setPadding(dp(10), dp(17), dp(10), dp(17)); setOnClickListener { closeDrawer(); action() } }, margin(4, 0))
         }
+        if (accountType == "lecturer") {
+            entry("C", "Chats") { showMessages() }
+            entry("G", "Groups") { showChatGroups() }
+            entry("M", "Module robot") { showModuleRobot() }
+            entry("X", "Sign out") { token = ""; accountType = "student"; getSharedPreferences("student", MODE_PRIVATE).edit().remove("lecturer_token").remove("account_type").apply(); showLogin() }
+            drawerLayer.visibility = View.VISIBLE; return
+        }
         entry("◎", "My profile") { showAccount() }
         entry("▦", "Browse modules") { showQuizModules() }
         entry("▦", "Manage modules") { showModules() }
@@ -333,7 +345,7 @@ class MainActivity : Activity() {
         screenVersion++; body.removeAllViews(); message("")
         val auth = !signedIn()
         topBar.visibility = if (auth) View.GONE else View.VISIBLE
-        bottomBar.visibility = if (auth) View.GONE else View.VISIBLE
+        bottomBar.visibility = if (auth || accountType == "lecturer") View.GONE else View.VISIBLE
         updateNavigation()
         chatComposer.visibility = View.GONE
         chatComposer.removeAllViews()
@@ -342,7 +354,7 @@ class MainActivity : Activity() {
         menuIcon.text = "☰"
         menuIcon.contentDescription = "Open account menu"
         menuIcon.setOnClickListener { openDrawer() }
-        searchIcon.visibility = View.VISIBLE
+        searchIcon.visibility = if (accountType == "lecturer") View.INVISIBLE else View.VISIBLE
         if (auth) {
             body.addView(text("A", 38f, baseBlue, true).apply { gravity = Gravity.CENTER; background = shape(cyan, 22); layoutParams = margin(36, 18).apply { width = dp(64); height = dp(64) } })
             body.addView(text("AROUNUS", 13f, cyan, true), margin(0, 4))
@@ -359,7 +371,7 @@ class MainActivity : Activity() {
     private fun message(value: String) { status.text = value }
     private fun signedIn(): Boolean = token.isNotEmpty() || offlineSession
     private fun syncOnOpen() {
-        if (token.isBlank() || offlineSession) return
+        if (accountType != "student" || token.isBlank() || offlineSession) return
         thread {
             refreshSessionIfNeeded()
             if (rawFetch("/student/me") == null) return@thread
@@ -373,6 +385,7 @@ class MainActivity : Activity() {
         }
     }
     private fun ensureNotifications() {
+        if (accountType != "student") return
         if (FirebaseApp.getApps(this).isEmpty()) return
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             val settings = getSharedPreferences("student", MODE_PRIVATE)
@@ -513,6 +526,7 @@ class MainActivity : Activity() {
     }
 
     private fun showLogin() {
+        accountType = "student"
         offlineSession = false
         enterRoute("login") { showLogin() }
         heading("Student sign in")
@@ -536,8 +550,42 @@ class MainActivity : Activity() {
             getSharedPreferences("student", MODE_PRIVATE).edit().putString("student_number", result.first).putString("full_name", result.second).remove("token").apply()
             showHome()
         }
+        secondaryButton("Tutor sign in") { showTutorLogin() }
         secondaryButton("Create student account") { showRegister() }
         secondaryButton("Forgot password?") { showReset() }
+    }
+
+    private fun showTutorLogin() {
+        enterRoute("tutor-login") { showTutorLogin() }
+        heading("Tutor sign in")
+        line("Sign in with your approved Arounus tutor account.")
+        val email = field("Tutor email")
+        val password = field("Password", true)
+        button("Sign in as tutor") {
+            if (email.text.isBlank() || password.text.isBlank()) { message("Enter your tutor email and password."); return@button }
+            request("/lecturers/login", "POST", JSONObject().put("email", email.text.toString().trim()).put("password", password.text.toString())) { data ->
+                accountType = "lecturer"; token = data.getString("token"); offlineSession = false
+                val lecturer = data.optJSONObject("lecturer") ?: JSONObject()
+                getSharedPreferences("student", MODE_PRIVATE).edit().putString("account_type", "lecturer")
+                    .putString("lecturer_token", token).putString("lecturer_name", lecturer.optString("full_name", "Tutor")).apply()
+                showTutorHome()
+            }
+        }
+        secondaryButton("Back to student sign in") { showLogin() }
+    }
+
+    private fun showTutorHome() {
+        enterRoute("tutor-home") { showTutorHome() }
+        heading("Tutor workspace")
+        line("Find and message Arounus learners and tutors, or manage your groups.")
+        featureCard("✉", "Chats", "Search registered learning accounts and start a conversation.") { showMessages() }
+        featureCard("G", "Group chats", "Create a group and manage its members.") { showChatGroups() }
+        featureCard("M", "Module robot", "Ask about your modules, quizzes and live sessions.") { showModuleRobot() }
+        secondaryButton("Sign out") {
+            token = ""; accountType = "student"
+            getSharedPreferences("student", MODE_PRIVATE).edit().remove("account_type").remove("lecturer_token").apply()
+            showLogin()
+        }
     }
 
     private fun showRegister() {
@@ -598,6 +646,7 @@ class MainActivity : Activity() {
     }
 
     private fun showHome() {
+        if (accountType == "lecturer") { showTutorHome(); return }
         if (!signedIn()) { showLogin(); return }
         enterRoute("home") { showHome() }
         heading("Learning")
@@ -609,7 +658,7 @@ class MainActivity : Activity() {
             if (!offlineSession && profile.has("module_selection_completed") && !profile.optBoolean("module_selection_completed")) {
                 showModules(); return
             }
-            if (!offlineSession) learnerFetch("/student/messages/unread") { value ->
+            if (!offlineSession) learnerFetch("/${chatRolePath()}/messages/unread") { value ->
                 unreadNav = value?.optInt("count") ?: unreadNav
                 updateNavigation()
             }
@@ -1229,7 +1278,7 @@ class MainActivity : Activity() {
                         emptyState("✦", "${result.optString("auto_marked_score")} / ${result.optString("max_score")}", "Well done for completing this Fun Quiz level!")
                         button("Back to quizzes") { showQuizModules() }
                         val id = quiz.optInt("quiz_id")
-                        draftExecutor.execute { runCatching { (URL("$base/student/quiz/$id/draft").openConnection() as HttpURLConnection).apply { requestMethod = "DELETE"; setRequestProperty("X-Student-Token", token) }.inputStream.close() } }
+                        draftExecutor.execute { runCatching { (URL("$base/student/quiz/$id/draft").openConnection() as HttpURLConnection).apply { requestMethod = "DELETE"; setRequestProperty(chatTokenHeader(), token) }.inputStream.close() } }
                     }
                 }.show()
         }
@@ -1524,10 +1573,10 @@ class MainActivity : Activity() {
             .put("student_name", profile.getString("full_name", "")).put("answers", answerArray)
     }
 
-    private val chatSurface = Color.rgb(34, 28, 55)
-    private val chatLine = Color.rgb(64, 53, 89)
+    private val chatSurface = Color.rgb(23, 44, 44)
+    private val chatLine = Color.rgb(49, 76, 71)
     private val chatLime = Color.rgb(220, 249, 144)
-    private val chatDark = Color.rgb(36, 26, 60)
+    private val chatDark = Color.rgb(28, 53, 52)
     private val chatMuted = Color.rgb(190, 181, 212)
 
     private fun chatAction(label: String, size: Float, action: () -> Unit): TextView =
@@ -1566,11 +1615,13 @@ class MainActivity : Activity() {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(chatDark, Color.rgb(76, 50, 134))).apply { cornerRadius = dp(22).toFloat() }
         }
-        actions.addView(text("Message a tutor or Arounus support", 15f, Color.WHITE, true).apply {
+        actions.addView(text("Message any registered learner or tutor", 15f, Color.WHITE, true).apply {
             setPadding(0, 0, dp(8), 0)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         actions.addView(chatAction("New chat", 14f) { showContacts() })
         body.addView(actions, margin(4, 12))
+        secondaryButton("Group chats") { showChatGroups() }
+        secondaryButton("Module robot and live sessions") { showModuleRobot() }
         val filter = field("Search chats").apply { background = shape(chatSurface, 15, chatLine) }
         val unreadFilter = CheckBox(this).apply {
             text = "Unread only"; setTextColor(ink); minHeight = dp(44)
@@ -1579,7 +1630,7 @@ class MainActivity : Activity() {
         body.addView(unreadFilter, margin(3, 0))
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(list, margin(10, 0))
-        request("/student/messages?summary=true") { data ->
+        request("/${chatRolePath()}/messages?summary=true") { data ->
             val items = data.optJSONArray("items") ?: JSONArray()
             unreadNav = items.objects().sumOf { it.optInt("unread_count") }
             updateNavigation()
@@ -1650,20 +1701,28 @@ class MainActivity : Activity() {
 
     private fun showContacts() {
         enterRoute("contacts") { showContacts() }
-        heading("New chat")
-        body.addView(text("Arounus support", 14f, chatMuted, true), margin(8, 8))
-        chatContact("Administrator", "Get help with your account") { showConversation("admin", 0, "Administrator") }
-        request("/student/message-lecturers") { data ->
-            val tutors = data.optJSONArray("items") ?: JSONArray()
-            body.addView(text("Your tutors", 14f, chatMuted, true), margin(16, 8))
-            if (tutors.length() == 0) line("No tutors are assigned to your modules yet.")
-            for (i in 0 until tutors.length()) {
-                val tutor = tutors.optJSONObject(i) ?: continue
-                val name = tutor.optString("full_name", "Tutor")
-                val modules = tutor.optJSONArray("module_codes") ?: JSONArray()
-                val subjects = (0 until minOf(modules.length(), 3)).joinToString(" · ") { modules.optString(it) } +
-                    if (modules.length() > 3) " · +${modules.length() - 3} more" else ""
-                chatContact(name, subjects) { showConversation("lecturer", tutor.optInt("id"), name) }
+        heading("Find people")
+        line("Search active, approved student and tutor accounts by name.")
+        val search = field("Enter at least two letters")
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(results, margin(6, 0))
+        chatContact("Arounus Admin", "Learning support and account help") { showConversation("admin", 0, "Arounus Admin") }
+        button("Search people") {
+            val query = search.text.toString().trim()
+            if (query.length < 2) { message("Enter at least two letters to search."); return@button }
+            results.removeAllViews()
+            request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
+                val items = data.optJSONArray("items") ?: JSONArray()
+                if (items.length() == 0) results.addView(text("No active accounts matched. Try another name.", 14f, muted).apply { setPadding(0, dp(16), 0, dp(10)) })
+                for (i in 0 until items.length()) {
+                    val person = items.optJSONObject(i) ?: continue
+                    val name = person.optString("full_name", "Arounus member")
+                    val kind = person.optString("type")
+                    val modules = person.optJSONArray("module_codes") ?: JSONArray()
+                    val detail = (if (kind == "lecturer") "Tutor" else "Student") +
+                        if (modules.length() > 0) " · " + (0 until minOf(3, modules.length())).joinToString(" · ") { modules.optString(it) } else ""
+                    chatContact(name, detail) { showConversation(kind, person.optInt("id"), name) }
+                }
             }
         }
     }
@@ -1678,6 +1737,190 @@ class MainActivity : Activity() {
         body.addView(row, margin(0, 7))
     }
 
+    private fun showChatGroups() {
+        enterRoute("chat-groups") { showChatGroups() }
+        heading("Group chats")
+        line("Group creators are group admins. They can rename the group, manage members, and delete it.")
+        button("Create group") { showGroupBuilder() }
+        request("/${chatRolePath()}/chat-groups") { data ->
+            val groups = data.optJSONArray("items") ?: JSONArray()
+            if (groups.length() == 0) emptyState("G", "No groups yet", "Create a group and invite students or tutors.")
+            for (i in 0 until groups.length()) {
+                val group = groups.optJSONObject(i) ?: continue
+                val id = group.optInt("id"); val name = group.optString("name", "Group chat")
+                val detail = "${group.optInt("member_count")} members" + if (group.optString("module_code").isNotBlank()) " · ${group.optString("module_code")}" else ""
+                featureCard("G", name, group.optString("latest_message").ifBlank { detail }) {
+                    showGroupThread(id, name, group.optBoolean("is_admin"))
+                }
+            }
+        }
+    }
+
+    private fun showGroupBuilder() {
+        enterRoute("chat-group-create") { showGroupBuilder() }
+        heading("Create group")
+        val name = field("Group name")
+        val moduleCode = field("Module code (optional)")
+        val search = field("Find students or tutors")
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(results, margin(4, 0))
+        val chosen = linkedMapOf<String, JSONObject>()
+        button("Search members") {
+            val query = search.text.toString().trim()
+            if (query.length < 2) { message("Enter at least two letters to search."); return@button }
+            results.removeAllViews()
+            request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
+                val items = data.optJSONArray("items") ?: JSONArray()
+                if (items.length() == 0) results.addView(text("No active accounts matched.", 14f, muted).apply { setPadding(0, dp(10), 0, dp(10)) })
+                for (i in 0 until items.length()) {
+                    val person = items.optJSONObject(i) ?: continue
+                    val key = person.optString("type") + ":" + person.optInt("id")
+                    val check = CheckBox(this).apply {
+                        text = person.optString("full_name") + " · " + person.optString("type")
+                        setTextColor(ink); buttonTintList = android.content.res.ColorStateList.valueOf(cyan)
+                        isChecked = chosen.containsKey(key)
+                        setOnCheckedChangeListener { _, checked -> if (checked) chosen[key] = JSONObject().put("member_type", person.optString("type")).put("member_id", person.optInt("id")) else chosen.remove(key) }
+                    }
+                    results.addView(check)
+                }
+            }
+        }
+        button("Create group") {
+            val cleanName = name.text.toString().trim()
+            if (cleanName.isBlank()) { message("Enter a group name."); return@button }
+            if (chosen.isEmpty()) { message("Search for and select at least one member."); return@button }
+            val members = JSONArray(); chosen.values.forEach { members.put(it) }
+            request("/${chatRolePath()}/chat-groups", "POST", JSONObject().put("name", cleanName).put("module_code", moduleCode.text.toString().trim()).put("members", members)) { showChatGroups() }
+        }
+    }
+
+    private fun manageChatGroup(groupId: Int, groupName: String) {
+        AlertDialog.Builder(this).setTitle("Manage $groupName").setItems(arrayOf("Rename group", "Add member", "Remove member", "Delete group", "Cancel")) { dialog, which ->
+            when (which) {
+                0 -> {
+                    val input = EditText(this).apply { setText(groupName); setSingleLine(true) }
+                    AlertDialog.Builder(this).setTitle("Rename group").setView(input).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Save") { _, _ -> request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("name", input.text.toString().trim())) { showChatGroups() } }.show()
+                }
+                1 -> selectGroupMember("Add member") { person ->
+                    request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("add_members", JSONArray().put(person))) { showChatGroups() }
+                }
+                2 -> request("/${chatRolePath()}/chat-groups/$groupId") { data ->
+                    val members = data.optJSONArray("members") ?: JSONArray()
+                    val removable = (0 until members.length()).mapNotNull { members.optJSONObject(it) }.filter { it.optString("type") != "admin" && !it.optBoolean("is_admin") }
+                    if (removable.isEmpty()) { message("There are no removable members."); return@request }
+                    val labels = removable.map { it.optString("name") }.toTypedArray()
+                    AlertDialog.Builder(this).setTitle("Remove a member").setItems(labels) { _, selected ->
+                        val person = removable[selected]
+                        request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("remove_members", JSONArray().put(JSONObject().put("member_type", person.optString("type")).put("member_id", person.optInt("id"))))) { showChatGroups() }
+                    }.setNegativeButton("Cancel", null).show()
+                }
+                3 -> AlertDialog.Builder(this).setTitle("Delete group?").setMessage("This removes the group and its messages for every member.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> request("/${chatRolePath()}/chat-groups/$groupId", "DELETE") { showChatGroups() } }.show()
+                else -> dialog.dismiss()
+            }
+        }.show()
+    }
+
+    private fun selectGroupMember(title: String, selected: (JSONObject) -> Unit) {
+        val input = EditText(this).apply { hint = "Search at least two letters"; setSingleLine(true) }
+        AlertDialog.Builder(this).setTitle(title).setView(input).setNegativeButton("Cancel", null)
+            .setPositiveButton("Search") { _, _ ->
+                val query = input.text.toString().trim()
+                if (query.length < 2) { message("Enter at least two letters."); return@setPositiveButton }
+                request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
+                    val items = data.optJSONArray("items") ?: JSONArray()
+                    if (items.length() == 0) { message("No active accounts matched."); return@request }
+                    val people = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+                    AlertDialog.Builder(this).setTitle("Choose a member").setItems(people.map { it.optString("full_name") + " · " + it.optString("type") }.toTypedArray()) { _, index ->
+                        val person = people[index]
+                        selected(JSONObject().put("member_type", person.optString("type")).put("member_id", person.optInt("id")))
+                    }.show()
+                }
+            }.show()
+    }
+
+
+    private fun showGroupThread(id: Int, name: String, isAdmin: Boolean) {
+        enterRoute("group:$id") { showGroupThread(id, name, isAdmin) }
+        heading(name)
+        if (isAdmin) secondaryButton("Manage group") { manageChatGroup(id, name) }
+        request("/${chatRolePath()}/chat-groups/$id") { data ->
+            val messages = data.optJSONArray("items") ?: JSONArray()
+            for (i in 0 until messages.length()) {
+                val item = messages.optJSONObject(i) ?: continue
+                val bubble = card()
+                bubble.addView(text(item.optString("sender_name"), 13f, cyan, true))
+                bubble.addView(text(item.optString("content"), 16f, ink))
+                bubble.addView(text(item.optString("created_at").take(16), 11f, muted))
+            }
+            val input = field("Message")
+            button("Send") {
+                val value = input.text.toString().trim()
+                if (value.isNotBlank()) request("/${chatRolePath()}/chat-groups/$id/messages", "POST", JSONObject().put("content", value)) { showGroupThread(id, name, isAdmin) }
+            }
+            secondaryButton("Refresh messages") { showGroupThread(id, name, isAdmin) }
+        }
+    }
+
+    private fun showModuleRobot(prefill: String = "", selectedCode: String = "") {
+        enterRoute("module-robot") { showModuleRobot(prefill, selectedCode) }
+        heading("Arounus module robot")
+        line("Ask about registered modules or find available tasks, quizzes and live classes.")
+        val module = field("Module name or code (optional)")
+        module.setText(selectedCode)
+        val question = field("Ask a question")
+        question.setText(prefill)
+        val result = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(result)
+        fun ask(value: String) {
+            if (value.trim().length < 2) { message("Enter a question."); return }
+            result.removeAllViews()
+            request("/${chatRolePath()}/module-assistant", "POST", JSONObject().put("question", value).put("module_code", module.text.toString().trim())) { data ->
+                result.addView(text(data.optString("answer"), 15f, ink), margin(12, 8))
+                val sources = data.optJSONArray("sources") ?: JSONArray()
+                for (i in 0 until sources.length()) {
+                    val source = sources.optJSONObject(i) ?: continue
+                    val url = source.optString("url")
+                    val item = text(source.optString("label"), 15f, cyan, true).apply {
+                        setPadding(dp(12), dp(12), dp(12), dp(12))
+                        setOnClickListener {
+                            if (url.startsWith("/students?") && accountType == "student") {
+                                Uri.parse("$base$url").getQueryParameter("quiz")?.toIntOrNull()?.let { showQuiz(it) }
+                            } else if (url.startsWith("/students/lessons?") && accountType == "student") {
+                                Uri.parse("$base$url").getQueryParameter("lesson")?.toIntOrNull()?.let { showLesson(it) }
+                            } else if (url.startsWith("/")) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base$url")))
+                        }
+                    }
+                    result.addView(item)
+                }
+                val questions = data.optJSONArray("follow_up_questions") ?: JSONArray()
+                for (i in 0 until questions.length()) {
+                    val next = questions.optString(i)
+                    result.addView(text(next, 14f, violet, true).apply {
+                        setPadding(dp(12), dp(12), dp(12), dp(12))
+                        setOnClickListener { question.setText(next); ask(next) }
+                    })
+                }
+            }
+        }
+        button("Ask Arounus") { ask(question.text.toString()) }
+        secondaryButton("Check tasks and quizzes") { ask("Show available tasks and quizzes") }
+        secondaryButton("Find live sessions") { ask("Are there active live sessions?") }
+        request("/${chatRolePath()}/module-assistant/modules") { data ->
+            val modules = data.optJSONArray("items") ?: JSONArray()
+            val labels = (0 until modules.length()).mapNotNull { modules.optJSONObject(it) }
+            secondaryButton("Choose a registered module") {
+                AlertDialog.Builder(this).setTitle("Registered modules").setItems(labels.map { it.optString("module_name") + " / " + it.optString("module_code") }.toTypedArray()) { _, i ->
+                    module.setText(labels[i].optString("module_code"))
+                    AlertDialog.Builder(this).setTitle("What would you like to check?").setItems(arrayOf("Available tasks and quizzes","Live sessions")) { _, choice ->
+                        ask(if (choice == 0) "Show available tasks and quizzes" else "Are there any active live sessions?")
+                    }.show()
+                }.show()
+            }
+        }
+    }
+
     private fun showConversation(type: String, id: Int, name: String, anonymousId: Int? = null) {
         val key = "conversation:$type:$id:${anonymousId ?: 0}"
         enterRoute(key) { showConversation(type, id, name, anonymousId) }
@@ -1688,8 +1931,8 @@ class MainActivity : Activity() {
         menuIcon.setOnClickListener { handleBack() }
         searchIcon.visibility = View.INVISIBLE
         bottomBar.visibility = View.GONE
-        pageScroll.setBackgroundColor(Color.rgb(22, 17, 41))
-        if (anonymousId == null && type in setOf("lecturer", "landlord", "admin")) {
+        pageScroll.setBackgroundColor(Color.rgb(13, 27, 29))
+        if (anonymousId == null && type in setOf("student", "lecturer", "landlord", "admin")) {
             chatComposer.background = shape(chatSurface, 18, chatLine)
             chatComposer.visibility = View.VISIBLE
             chatComposer.orientation = LinearLayout.VERTICAL
@@ -1726,7 +1969,7 @@ class MainActivity : Activity() {
                 if (value.isNotEmpty()) {
                     val payload = JSONObject().put("recipient_type", type).put("recipient_id", id)
                         .put("content", value).put("is_anonymous", anonymous.isChecked)
-                    request("/student/messages", "POST", payload) {
+                    request("/${chatRolePath()}/messages", "POST", payload) {
                         chatDrafts[key] = "" to anonymous.isChecked
                         showConversation(type, id, name)
                     }
@@ -1744,11 +1987,11 @@ class MainActivity : Activity() {
             addAttachment("Video") { chatMedia.pickVideo(type, id, anonymous.isChecked, sent) }
             addAttachment("Photo") { chatMedia.pickPhoto(type, id, anonymous.isChecked, sent) }
             chatComposer.addView(tools)
-            chatComposer.addView(anonymous)
+            if (accountType == "student") chatComposer.addView(anonymous)
         } else line(if (anonymousId != null) "This sender’s identity is private." else "Replies are unavailable for this conversation.")
         val threadView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(threadView)
-        request("/student/messages") { data ->
+        request("/${chatRolePath()}/messages") { data ->
             val all = data.optJSONArray("items") ?: JSONArray()
             val messages = (0 until all.length()).mapNotNull { all.optJSONObject(it) }
                 .filter {
@@ -1826,8 +2069,8 @@ class MainActivity : Activity() {
             watchMediaExpiry(version, threadView, mediaRows)
             pageScroll.post { pageScroll.fullScroll(View.FOCUS_DOWN) }
             if (readIds.length() > 0) thread { runCatching {
-                (URL("$base/student/messages/read").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"; doOutput = true; setRequestProperty("X-Student-Token", token); setRequestProperty("Content-Type", "application/json")
+                (URL("$base/${chatRolePath()}/messages/read").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"; doOutput = true; setRequestProperty(chatTokenHeader(), token); setRequestProperty("Content-Type", "application/json")
                     outputStream.use { it.write(JSONObject().put("message_ids", readIds).toString().toByteArray(Charsets.UTF_8)) }
                 }.inputStream.close()
             } }
@@ -1845,7 +2088,7 @@ class MainActivity : Activity() {
             thread {
                 val available = runCatching {
                     refreshSessionIfNeeded()
-                    val payload = rawFetch("/student/messages") ?: return@runCatching null
+                    val payload = rawFetch("/${chatRolePath()}/messages") ?: return@runCatching null
                     val messages = JSONArray(payload)
                     (0 until messages.length()).mapNotNull { index ->
                         messages.optJSONObject(index)?.optJSONObject("media")?.let {
@@ -1892,7 +2135,7 @@ class MainActivity : Activity() {
             heading("Request account deletion")
             val content = field("Your request").apply { setText("Please delete my Arounus Student account and associated data. Please confirm what will be deleted and whether any records must be retained.") }
             button("Send deletion request") {
-                request("/student/messages", "POST", JSONObject().put("recipient_type", "admin").put("recipient_id", 0).put("content", content.text.toString())) {
+                request("/${chatRolePath()}/messages", "POST", JSONObject().put("recipient_type", "admin").put("recipient_id", 0).put("content", content.text.toString())) {
                     heading("Request sent")
                     line("Your request was sent to the Arounus administrator.")
                     button("Back to home") { showHome() }
@@ -2036,7 +2279,7 @@ class MainActivity : Activity() {
     private fun rawFetch(path: String, method: String = "GET", json: String? = null, notFoundAsEmpty: Boolean = false): String? {
         val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method; connectTimeout = 12000; readTimeout = 15000
-            setRequestProperty("X-Student-Token", token)
+            setRequestProperty(chatTokenHeader(), token)
             if (json != null) {
                 doOutput = true; setRequestProperty("Content-Type", "application/json")
                 outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
@@ -2138,6 +2381,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshSessionIfNeeded() {
+        if (accountType != "student") return
         synchronized(refreshLock) {
             val current = token
             if (current.isBlank()) return
@@ -2180,7 +2424,7 @@ class MainActivity : Activity() {
                 message(if (fromCache) "Saved offline copy" else "")
                 done(if (response.trimStart().startsWith("{")) JSONObject(response) else JSONObject().put("items", JSONArray(response)))
             }
-            if (offlineSession || (token.isBlank() && path != "/students/login" && path != "/students/register")) {
+            if (offlineSession || (token.isBlank() && path !in setOf("/students/login", "/students/register", "/lecturers/login"))) {
                 if (method == "POST" && payload != null && Regex("^/(quiz|lesson)/[0-9]+/submit$").matches(path)) {
                     offlineLibrary.queue(account, path, payload.toString())
                     deliver("{\"queued_offline\":true}", true)
@@ -2190,10 +2434,10 @@ class MainActivity : Activity() {
                 return@thread
             }
             try {
-                if (path != "/students/login" && path != "/students/register") refreshSessionIfNeeded()
+                if (accountType == "student" && path !in setOf("/students/login", "/students/register", "/lecturers/login")) refreshSessionIfNeeded()
                 val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
                     requestMethod = method; connectTimeout = 15000; readTimeout = 15000
-                    if (token.isNotEmpty()) setRequestProperty("X-Student-Token", token)
+                    if (token.isNotEmpty()) setRequestProperty(chatTokenHeader(), token)
                     if (payload != null) { doOutput = true; setRequestProperty("Content-Type", "application/json"); outputStream.use { it.write(payload.toString().toByteArray()) } }
                     if (form != null) {
                         doOutput = true
@@ -2222,7 +2466,8 @@ class MainActivity : Activity() {
                     onFailure?.invoke()
                     val detail = runCatching { JSONObject(response).optString("detail") }.getOrDefault(response)
                     if (code == 404 && path.startsWith("/results/")) { message(""); line("No results yet.") }
-                    else if (code == 401 && path != "/students/login") {
+                    else if (code == 401 && path !in setOf("/students/login", "/lecturers/login")) {
+                        if (accountType == "lecturer") { token = ""; accountType = "student"; getSharedPreferences("student", MODE_PRIVATE).edit().remove("lecturer_token").remove("account_type").apply(); showLogin(); return@runOnUiThread }
                         token = ""; offlineSession = true
                         getSharedPreferences("student", MODE_PRIVATE).edit().remove("token").apply()
                         showError("Online session ended. Saved learning remains available; sign in again to sync.")

@@ -105,6 +105,9 @@ from room_listing_email import queue_room_email, deliver_room_emails, start_room
 from direct_message_media import MEDIA_LABELS, expire_media_periodically, open_attachment, read_upload, visible_messages
 from models import (
     Answer,
+    ChatGroup,
+    ChatGroupMember,
+    ChatGroupMessage,
     DirectMessage,
     DirectMessageBlock,
     Lesson,
@@ -871,6 +874,32 @@ class ProviderBroadcastMessage(BaseModel):
 class MessageBlockRequest(BaseModel):
     target_type: str
     target_id: int
+
+
+class ChatGroupPerson(BaseModel):
+    member_type: str
+    member_id: int
+
+
+class ChatGroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    module_code: str = Field(default="", max_length=64)
+    members: List[ChatGroupPerson] = Field(default_factory=list, max_length=50)
+
+
+class ChatGroupUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    add_members: List[ChatGroupPerson] = Field(default_factory=list, max_length=50)
+    remove_members: List[ChatGroupPerson] = Field(default_factory=list, max_length=50)
+
+
+class ChatGroupMessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class ModuleAssistantRequest(BaseModel):
+    question: str = Field(min_length=2, max_length=2000)
+    module_code: str = Field(default="", max_length=64)
 
 
 class PushSubscriptionCreate(BaseModel):
@@ -2585,6 +2614,28 @@ def lecturer_get_quiz_for_builder(
         "fun_level": quiz.fun_level or "starter",
         "questions": [_admin_question_dict(question) for question in quiz.questions],
     }
+
+@app.get("/lecturer/module-quizzes/{module_code}")
+def lecturer_module_quizzes(
+    module_code: str,
+    lecturer: Lecturer = Depends(require_lecturer_account),
+    db: Session = Depends(get_db),
+):
+    code = _require_module_access(db, lecturer, module_code)
+    quizzes = db.query(Quiz).filter(
+        Quiz.lecturer_id == lecturer.id, Quiz.module_code == code
+    ).order_by(Quiz.created_at.desc(), Quiz.id.desc()).all()
+    return {"items": [{
+        "id": quiz.id,
+        "title": quiz.title,
+        "module_code": quiz.module_code,
+        "topic": quiz.topic or "",
+        "assessment_type": quiz.assessment_type or "quiz",
+        "is_fun": bool(quiz.is_fun),
+        "is_active": bool(quiz.is_active),
+        "question_count": len(quiz.questions),
+        "created_at": quiz.created_at,
+    } for quiz in quizzes]}
 
 # ---------------------------------------------------------------------------
 # Lecturer: upload a quiz from a JSON file (optionally with image files)
@@ -5762,6 +5813,42 @@ def lecturer_message_students(lecturer: Lecturer = Depends(require_lecturer_acco
             for item in db.query(Student).join(StudentModule).filter(Student.approved.is_(True), Student.active.is_(True), StudentModule.module_code.in_(assigned)).distinct().order_by(Student.full_name).all()] if assigned else []
 
 
+def _message_people(db: Session, query: str, self_type: str, self_id: int):
+    """Search discoverable learning accounts without exposing contact details."""
+    term = query.strip()
+    if len(term) < 2:
+        return []
+    pattern = f"%{term}%"
+    students = (db.query(Student).filter(Student.approved.is_(True), Student.active.is_(True),
+        Student.id != (self_id if self_type == "student" else -1), Student.full_name.ilike(pattern))
+        .order_by(Student.full_name).limit(20).all())
+    lecturers = (db.query(Lecturer).filter(Lecturer.approved.is_(True), Lecturer.active.is_(True),
+        Lecturer.id != (self_id if self_type == "lecturer" else -1), Lecturer.full_name.ilike(pattern))
+        .order_by(Lecturer.full_name).limit(20).all())
+    found = ([{"id": item.id, "type": "student", "full_name": item.full_name,
+               "profile_image_url": item.profile_image_url,
+               "module_codes": sorted(_student_module_codes(item) - {AROUNUS_MODULE_CODE})} for item in students] +
+             [{"id": item.id, "type": "lecturer", "full_name": item.full_name,
+               "profile_image_url": item.profile_image_url,
+               "module_codes": sorted(module.module_code for module in item.modules)} for item in lecturers])
+    return sorted(found, key=lambda item: item["full_name"].casefold())[:30]
+
+
+@app.get("/student/message-people")
+def student_message_people(q: str = "", student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _message_people(db, q, "student", student.id)
+
+
+@app.get("/lecturer/message-people")
+def lecturer_message_people(q: str = "", lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _message_people(db, q, "lecturer", lecturer.id)
+
+
+@app.get("/admin/chat-people")
+def admin_chat_people(q: str = "", _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _message_people(db, q, "admin", 0)
+
+
 @app.get("/lecturer/students")
 def lecturer_students(lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
     assigned = {item.module_code for item in lecturer.modules}
@@ -5838,24 +5925,14 @@ def lecturer_unread_messages(lecturer: Lecturer = Depends(require_lecturer_accou
 
 def _allow_student_direct_message(db, student, payload):
     recipient_type = payload.recipient_type.strip().lower()
-    if recipient_type not in {"lecturer", "landlord", "admin"}:
-        raise HTTPException(status_code=400, detail="Students can message an administrator, assigned lecturer or marketplace provider")
-    if recipient_type == "lecturer":
-        student_codes = {item.module_code for item in student.modules}
-        allowed = db.query(LecturerModule).filter(LecturerModule.lecturer_id == payload.recipient_id, LecturerModule.module_code.in_(student_codes)).first() if student_codes else None
-        if not allowed:
-            raise HTTPException(status_code=403, detail="You can message lecturers assigned to your modules only")
+    if recipient_type not in {"student", "lecturer", "landlord", "admin"} or (recipient_type == "student" and payload.recipient_id == student.id):
+        raise HTTPException(status_code=400, detail="Choose another registered Arounus account")
 
 
 def _allow_lecturer_direct_message(db, lecturer, payload):
     recipient_type = payload.recipient_type.strip().lower()
-    if recipient_type not in {"student", "landlord", "admin"}:
-        raise HTTPException(status_code=400, detail="Choose a learner, marketplace provider or administrator")
-    if recipient_type == "student":
-        assigned = {item.module_code for item in lecturer.modules}
-        student_codes = {item.module_code for item in db.query(StudentModule).filter(StudentModule.student_id == payload.recipient_id).all()}
-        if not assigned.intersection(student_codes):
-            raise HTTPException(status_code=403, detail="You can message students enrolled in your modules only")
+    if recipient_type not in {"student", "lecturer", "landlord", "admin"} or (recipient_type == "lecturer" and payload.recipient_id == lecturer.id):
+        raise HTTPException(status_code=400, detail="Choose another registered Arounus account")
 
 
 def _allow_landlord_direct_message(db, landlord, payload):
@@ -6092,6 +6169,415 @@ def student_unblock_message_account(payload: MessageBlockRequest, student: Stude
 def lecturer_send_message(payload: DirectMessageCreate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
     _allow_lecturer_direct_message(db, lecturer, payload)
     return _create_direct_message(db, "lecturer", lecturer.id, payload)
+
+
+def _chat_actor(kind: str, person_id: Optional[int]):
+    return (kind, int(person_id or 0))
+
+
+def _group_member(db: Session, group_id: int, actor: tuple[str, int]):
+    return db.query(ChatGroupMember).filter(ChatGroupMember.group_id == group_id,
+        ChatGroupMember.member_type == actor[0], ChatGroupMember.member_id == actor[1]).first()
+
+
+def _require_group(db: Session, group_id: int, actor: tuple[str, int], *, admin_only: bool = False):
+    group = db.query(ChatGroup).filter(ChatGroup.id == group_id).first()
+    member = _group_member(db, group_id, actor) if group else None
+    if group and actor[0] == "admin":
+        return group, member
+    if not group or not member or (admin_only and not member.is_admin and actor[0] != "admin"):
+        raise HTTPException(status_code=404 if not group or not member else 403,
+                            detail="This group is unavailable" if not group or not member else "Only a group admin can do that")
+    return group, member
+
+
+def _group_person(db: Session, person: ChatGroupPerson):
+    kind, person_id = person.member_type.strip().lower(), person.member_id
+    if kind == "student":
+        row = db.query(Student).filter(Student.id == person_id, Student.active.is_(True), Student.approved.is_(True)).first()
+    elif kind == "lecturer":
+        row = db.query(Lecturer).filter(Lecturer.id == person_id, Lecturer.active.is_(True), Lecturer.approved.is_(True)).first()
+    else:
+        row = None
+    if row is None:
+        raise HTTPException(status_code=404, detail="A selected group member is unavailable")
+    return kind, person_id
+
+
+def _group_summary(db: Session, group: ChatGroup, actor: tuple[str, int]):
+    member = _group_member(db, group.id, actor)
+    latest = db.query(ChatGroupMessage).filter(ChatGroupMessage.group_id == group.id).order_by(ChatGroupMessage.created_at.desc(), ChatGroupMessage.id.desc()).first()
+    count = db.query(ChatGroupMember).filter(ChatGroupMember.group_id == group.id).count()
+    sender = _message_person(db, latest.sender_type, latest.sender_id) if latest else ""
+    return {"id": group.id, "name": group.name, "module_code": group.module_code or "", "member_count": count,
+            "is_admin": actor[0] == "admin" or bool(member and member.is_admin), "created_at": group.created_at,
+            "latest_message": latest.content if latest else "", "latest_sender": sender,
+            "latest_created_at": latest.created_at if latest else ""}
+
+
+def _list_chat_groups(db: Session, actor: tuple[str, int]):
+    ids = [row.group_id for row in db.query(ChatGroupMember.group_id).filter(
+        ChatGroupMember.member_type == actor[0], ChatGroupMember.member_id == actor[1]).all()]
+    groups = db.query(ChatGroup).order_by(ChatGroup.updated_at.desc()).all() if actor[0] == "admin" else (db.query(ChatGroup).filter(ChatGroup.id.in_(ids)).order_by(ChatGroup.updated_at.desc()).all() if ids else [])
+    return {"items": [_group_summary(db, group, actor) for group in groups]}
+
+
+def _create_chat_group(db: Session, actor: tuple[str, int], payload: ChatGroupCreate):
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Enter a group name")
+    now = datetime.now(timezone.utc).isoformat()
+    group = ChatGroup(name=name, module_code=payload.module_code.strip().upper(), created_at=now, updated_at=now)
+    db.add(group); db.flush()
+    members = {actor}
+    for person in payload.members:
+        members.add(_group_person(db, person))
+    for kind, person_id in members:
+        db.add(ChatGroupMember(group_id=group.id, member_type=kind, member_id=person_id,
+                               is_admin=(kind, person_id) == actor, joined_at=now))
+    db.commit(); db.refresh(group)
+    return _group_summary(db, group, actor)
+
+
+def _group_detail(db: Session, group_id: int, actor: tuple[str, int]):
+    group, _ = _require_group(db, group_id, actor)
+    members = db.query(ChatGroupMember).filter(ChatGroupMember.group_id == group_id).order_by(
+        ChatGroupMember.is_admin.desc(), ChatGroupMember.joined_at.asc()).all()
+    people = [{"type": member.member_type, "id": member.member_id,
+               "name": "Arounus Admin" if member.member_type == "admin" else _message_person(db, member.member_type, member.member_id),
+               "is_admin": bool(member.is_admin)} for member in members]
+    messages = db.query(ChatGroupMessage).filter(ChatGroupMessage.group_id == group_id).order_by(
+        ChatGroupMessage.created_at.desc(), ChatGroupMessage.id.desc()).limit(500).all()[::-1]
+    items = [{"id": item.id, "sender_type": item.sender_type, "sender_id": item.sender_id,
+              "sender_name": "Arounus Admin" if item.sender_type == "admin" else _message_person(db, item.sender_type, item.sender_id),
+              "content": item.content, "created_at": item.created_at,
+              "is_outgoing": (item.sender_type, int(item.sender_id or 0)) == actor} for item in messages]
+    return {"group": _group_summary(db, group, actor), "members": people, "items": items}
+
+
+def _update_chat_group(db: Session, group_id: int, actor: tuple[str, int], payload: ChatGroupUpdate):
+    group, _ = _require_group(db, group_id, actor, admin_only=True)
+    if payload.name is not None:
+        name = payload.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Enter a group name")
+        group.name = name
+    for person in payload.add_members:
+        kind, person_id = _group_person(db, person)
+        existing = _group_member(db, group_id, (kind, person_id))
+        if not existing:
+            db.add(ChatGroupMember(group_id=group_id, member_type=kind, member_id=person_id,
+                                   is_admin=False, joined_at=datetime.now(timezone.utc).isoformat()))
+    for person in payload.remove_members:
+        kind, person_id = person.member_type.strip().lower(), person.member_id
+        if kind not in {"student", "lecturer"} or person_id < 1:
+            raise HTTPException(status_code=400, detail="Choose a valid learning account to remove")
+        existing = _group_member(db, group_id, (kind, person_id))
+        if existing:
+            if existing.is_admin and db.query(ChatGroupMember).filter(ChatGroupMember.group_id == group_id,
+                    ChatGroupMember.is_admin.is_(True)).count() <= 1:
+                raise HTTPException(status_code=400, detail="Promote another group admin before removing the last admin")
+            db.delete(existing)
+    group.updated_at = datetime.now(timezone.utc).isoformat()
+    db.commit()
+    return _group_summary(db, group, actor)
+
+
+def _send_group_message(db: Session, group_id: int, actor: tuple[str, int], payload: ChatGroupMessageCreate):
+    group, _ = _require_group(db, group_id, actor)
+    content = payload.content.strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="Enter a message")
+    message = ChatGroupMessage(group_id=group_id, sender_type=actor[0], sender_id=actor[1] if actor[0] != "admin" else None,
+                               content=content, created_at=datetime.now(timezone.utc).isoformat())
+    group.updated_at = message.created_at
+    db.add(message); db.commit(); db.refresh(message)
+    return {"id": message.id, "sender_type": message.sender_type, "sender_id": message.sender_id,
+            "sender_name": "Arounus Admin" if actor[0] == "admin" else _message_person(db, actor[0], actor[1]),
+            "content": message.content, "created_at": message.created_at, "is_outgoing": True}
+
+
+def _delete_chat_group(db: Session, group_id: int, actor: tuple[str, int]):
+    group, _ = _require_group(db, group_id, actor, admin_only=True)
+    db.delete(group); db.commit()
+    return {"ok": True}
+
+
+@app.get("/student/chat-groups")
+def student_chat_groups(student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _list_chat_groups(db, _chat_actor("student", student.id))
+
+
+@app.post("/student/chat-groups")
+def student_create_chat_group(payload: ChatGroupCreate, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _create_chat_group(db, _chat_actor("student", student.id), payload)
+
+
+@app.get("/student/chat-groups/{group_id}")
+def student_chat_group(group_id: int, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _group_detail(db, group_id, _chat_actor("student", student.id))
+
+
+@app.patch("/student/chat-groups/{group_id}")
+def student_update_chat_group(group_id: int, payload: ChatGroupUpdate, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _update_chat_group(db, group_id, _chat_actor("student", student.id), payload)
+
+
+@app.post("/student/chat-groups/{group_id}/messages")
+def student_send_group_message(group_id: int, payload: ChatGroupMessageCreate, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _send_group_message(db, group_id, _chat_actor("student", student.id), payload)
+
+
+@app.delete("/student/chat-groups/{group_id}")
+def student_delete_chat_group(group_id: int, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _delete_chat_group(db, group_id, _chat_actor("student", student.id))
+
+
+@app.get("/lecturer/chat-groups")
+def lecturer_chat_groups(lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _list_chat_groups(db, _chat_actor("lecturer", lecturer.id))
+
+
+@app.post("/lecturer/chat-groups")
+def lecturer_create_chat_group(payload: ChatGroupCreate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _create_chat_group(db, _chat_actor("lecturer", lecturer.id), payload)
+
+
+@app.get("/lecturer/chat-groups/{group_id}")
+def lecturer_chat_group(group_id: int, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _group_detail(db, group_id, _chat_actor("lecturer", lecturer.id))
+
+
+@app.patch("/lecturer/chat-groups/{group_id}")
+def lecturer_update_chat_group(group_id: int, payload: ChatGroupUpdate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _update_chat_group(db, group_id, _chat_actor("lecturer", lecturer.id), payload)
+
+
+@app.post("/lecturer/chat-groups/{group_id}/messages")
+def lecturer_send_group_message(group_id: int, payload: ChatGroupMessageCreate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _send_group_message(db, group_id, _chat_actor("lecturer", lecturer.id), payload)
+
+
+@app.delete("/lecturer/chat-groups/{group_id}")
+def lecturer_delete_chat_group(group_id: int, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _delete_chat_group(db, group_id, _chat_actor("lecturer", lecturer.id))
+
+
+@app.get("/admin/chat-groups")
+def admin_chat_groups(_pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return {"items": [_group_summary(db, group, ("admin", 0)) for group in db.query(ChatGroup).order_by(ChatGroup.updated_at.desc()).all()]}
+
+
+@app.post("/admin/chat-groups")
+def admin_create_chat_group(payload: ChatGroupCreate, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _create_chat_group(db, ("admin", 0), payload)
+
+
+@app.get("/admin/chat-groups/{group_id}")
+def admin_chat_group(group_id: int, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _group_detail(db, group_id, ("admin", 0))
+
+
+@app.patch("/admin/chat-groups/{group_id}")
+def admin_update_chat_group(group_id: int, payload: ChatGroupUpdate, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _update_chat_group(db, group_id, ("admin", 0), payload)
+
+
+@app.post("/admin/chat-groups/{group_id}/messages")
+def admin_send_group_message(group_id: int, payload: ChatGroupMessageCreate, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _send_group_message(db, group_id, ("admin", 0), payload)
+
+
+@app.delete("/admin/chat-groups/{group_id}")
+def admin_delete_chat_group(group_id: int, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _delete_chat_group(db, group_id, ("admin", 0))
+
+
+def _module_assistant_context(db: Session, question: str, module_code: str, allowed_codes=None):
+    """Retrieve and rank the app's published learning content and active live rooms."""
+    stop_words = {
+        "what", "when", "where", "which", "with", "from", "this", "that", "about",
+        "explain", "tell", "please", "does", "the", "and", "for", "how", "can",
+        "could", "would", "should", "give", "show", "find", "open", "me", "my",
+        "are", "is", "in", "on", "to", "a", "an", "of", "it", "there",
+    }
+    words = [word.casefold() for word in re.findall(r"[A-Za-z0-9_-]{2,}", question)
+             if word.casefold() not in stop_words]
+    code = module_code.strip().upper()
+    catalog = [item for item in _available_module_catalog(db) if allowed_codes is None or item["module_code"] in allowed_codes]
+    if not code:
+        folded_question = question.casefold()
+        code = next((item["module_code"] for item in catalog
+                     if item["module_code"].casefold() in folded_question
+                     or item["module_name"].casefold() in folded_question), "")
+
+    records = []
+
+    def add_record(kind, item, content, url):
+        item_code = item.module_code.upper()
+        if (code and item_code != code) or (allowed_codes is not None and item_code not in allowed_codes):
+            return
+        title = item.title if kind != "live" else f"{_module_name(item_code)} live session"
+        topic = getattr(item, "topic", "") or ""
+        searchable = f"{item_code} {_module_name(item_code)} {title} {topic} {content}".casefold()
+        title_text = f"{title} {topic}".casefold()
+        score = (100 if code and item_code == code else 0)
+        score += sum(4 if word in title_text else 1 for word in words if word in searchable)
+        if kind == "quiz" and any(word in {"quiz", "quizzes", "poll", "polls", "assessment", "test"} for word in words):
+            score += 4
+        if kind == "lesson" and any(word in {"lesson", "lessons", "task", "tasks", "notes"} for word in words):
+            score += 4
+        if kind == "live" and any(word in {"live", "session", "sessions", "class", "classroom", "join"} for word in words):
+            score += 8
+        if score <= 0:
+            return
+        records.append({
+            "kind": kind,
+            "module_code": item_code,
+            "title": title,
+            "topic": topic,
+            "content": content.strip(),
+            "url": url,
+            "score": score,
+            "created_at": getattr(item, "created_at", "") or "",
+        })
+
+    search_codes = {code} if code else allowed_codes
+    quiz_query = db.query(Quiz).filter(Quiz.is_active.is_(True))
+    if search_codes is not None:
+        quiz_query = quiz_query.filter(Quiz.module_code.in_(search_codes))
+    quizzes = quiz_query.order_by(Quiz.created_at.desc()).limit(500).all()
+    for quiz in quizzes:
+        # Graded assessments are discoverable by metadata, not by their answer keys.
+        content = f"Published {'practice' if quiz.is_fun else 'assessment'} quiz with {len(quiz.questions)} questions."
+        if quiz.is_fun:
+            explanations = [item.explanation for item in quiz.questions[:20] if item.explanation]
+            if explanations:
+                content += " Study explanations: " + " ".join(explanations)
+        if quiz.topic:
+            content = f"Topic: {quiz.topic}. {content}"
+        add_record("quiz", quiz, content, f"/students?module={quiz.module_code}&quiz={quiz.id}")
+
+    lesson_query = db.query(Lesson)
+    if search_codes is not None:
+        lesson_query = lesson_query.filter(Lesson.module_code.in_(search_codes))
+    lessons = lesson_query.order_by(Lesson.created_at.desc()).limit(500).all()
+    for lesson in lessons:
+        question_parts = []
+        for question_item in lesson.questions[:20]:
+            part = f"Question: {question_item.question}"
+            question_parts.append(part)
+        content = f"{lesson.description or ''} " + " ".join(question_parts)
+        add_record("lesson", lesson, content, f"/students/lessons?lesson={lesson.id}")
+
+    rooms = db.query(LiveClassroom).join(
+        Lecturer, Lecturer.id == LiveClassroom.lecturer_id
+    ).filter(Lecturer.active.is_(True), Lecturer.approved.is_(True)).order_by(
+        LiveClassroom.id.desc()
+    ).limit(100).all()
+    for room in rooms:
+        if not _live_classroom_active(room):
+            continue
+        room_code = room.module_code.upper()
+        if code and room_code != code:
+            continue
+        tutor = db.query(Lecturer).filter(Lecturer.id == room.lecturer_id).first()
+        content = f"Active live session for {_module_name(room_code)} module {room_code} with {tutor.full_name if tutor else 'a tutor'}."
+        add_record("live", room, content, f"/live?module={room_code}&tutor={room.lecturer_id}")
+
+    records.sort(key=lambda item: (item["score"], str(item["created_at"])), reverse=True)
+    chosen = records[:8]
+    sources = [{
+        "label": f"{_module_name(item['module_code'])} - {item['title']}",
+        "url": item["url"],
+        "module_code": item["module_code"],
+        "kind": item["kind"],
+    } for item in chosen]
+    return code, chosen, sources
+
+
+def _module_robot_answer(question: str, module_code: str, records: list[dict]) -> dict:
+    if not records:
+        return {
+            "answer": "I could not find a matching published Arounus lesson, quiz, or active live session. Try a module name or code, or ask about a topic that has learning material.",
+            "follow_up_questions": ["Which module code should I search?"],
+            "sources": [],
+        }
+
+    separator = chr(10) * 2
+    lines = []
+    followups = []
+    for item in records[:3]:
+        module_label = _module_name(item["module_code"])
+        if item["kind"] == "live":
+            lines.append(f"{module_label} ({item['module_code']}): {item['content']} Open the live session using the link below.")
+            followups.append(f"How do I join the {item['module_code']} live session?")
+        elif item["kind"] == "quiz":
+            content = item["content"][:1100].strip()
+            lines.append(f"{module_label} ({item['module_code']}) - {item['title']}: {content or 'A published quiz is available.'}")
+            followups.append(f"Show me the quiz for {item['topic'] or item['title']}.")
+        else:
+            content = item["content"][:1100].strip()
+            lines.append(f"{module_label} ({item['module_code']}) - {item['title']}: {content or 'A published lesson is available.'}")
+            followups.append(f"Explain the lesson topic {item['topic'] or item['title']}.")
+
+    answer = "Here is what I found in Arounus' registered module data:" + separator + separator.join(lines)
+    question_words = {word.casefold() for word in re.findall(r"[A-Za-z0-9_-]{2,}", question)}
+    if question_words.intersection({"live", "session", "sessions", "classroom", "join"}) and not any(item["kind"] == "live" for item in records):
+        answer += separator + "There is no active live session listed for that search right now."
+    if module_code:
+        answer = f"Module: {_module_name(module_code)} ({module_code})." + separator + answer
+    if not followups:
+        followups = ["Show me a quiz for this module.", "Is there a live session for this module?"]
+    return {"answer": answer[:6000], "follow_up_questions": list(dict.fromkeys(followups))[:3]}
+
+@app.get("/admin/module-assistant/modules")
+def admin_module_assistant_modules(_pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _available_module_catalog(db)
+
+
+@app.post("/admin/module-assistant")
+def admin_module_assistant(payload: ModuleAssistantRequest, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    question = payload.question.strip()
+    if len(question) < 2:
+        raise HTTPException(status_code=400, detail="Enter a module question")
+    module_code, records, sources = _module_assistant_context(db, question, payload.module_code)
+    result = _module_robot_answer(question, module_code, records)
+    result["sources"] = sources
+    return result
+
+
+def _learning_module_robot(payload, db, allowed_codes):
+    code = payload.module_code.strip().upper()
+    if code and code not in allowed_codes:
+        code = next((item["module_code"] for item in _available_module_catalog(db)
+                     if item["module_code"] in allowed_codes and item["module_name"].upper() == code), code)
+    if code and code not in allowed_codes:
+        raise HTTPException(status_code=403, detail="Choose a module assigned to your account")
+    module_code, records, sources = _module_assistant_context(db, payload.question, code, allowed_codes)
+    result = _module_robot_answer(payload.question, module_code, records)
+    result["sources"] = sources
+    return result
+
+
+@app.get("/student/module-assistant/modules")
+def student_robot_modules(student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return [item for item in _available_module_catalog(db) if item["module_code"] in _student_module_codes(student)]
+
+
+@app.post("/student/module-assistant")
+def student_robot(payload: ModuleAssistantRequest, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _learning_module_robot(payload, db, _student_module_codes(student))
+
+
+@app.get("/lecturer/module-assistant/modules")
+def lecturer_robot_modules(lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return [item for item in _available_module_catalog(db) if item["module_code"] in {m.module_code for m in lecturer.modules}]
+
+
+@app.post("/lecturer/module-assistant")
+def lecturer_robot(payload: ModuleAssistantRequest, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _learning_module_robot(payload, db, {m.module_code for m in lecturer.modules})
 
 
 @app.post("/lecturer/messages/broadcast")
@@ -8895,6 +9381,15 @@ def create_live_classroom(payload: LiveClassroomCreate, lecturer: Lecturer = Dep
     db.commit()
     db.refresh(classroom)
     return _live_classroom_info(db, classroom)
+
+
+@app.get("/lecturer/live-classrooms")
+def lecturer_live_classrooms(lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    classrooms = db.query(LiveClassroom).filter(
+        LiveClassroom.lecturer_id == lecturer.id
+    ).order_by(LiveClassroom.id.desc()).all()
+    active = [_live_classroom_info(db, item) for item in classrooms if _live_classroom_active(item)]
+    return {"sessions": active}
 
 
 def _active_student_classrooms(db: Session, student: Student) -> list[dict]:

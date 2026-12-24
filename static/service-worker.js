@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v121";
+const OFFLINE_VERSION = "v122";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -11,7 +11,7 @@ const APP_SHELL = [
   "/static/student-library.js?v=16", "/static/tutor-workspace.js?v=3",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",
-  "/static/chat-ui.js?v=5", "/static/chat-ui.css?v=5", "/static/home-messaging.js?v=3",
+  "/static/chat-ui.js?v=6", "/static/chat-ui.css?v=6", "/static/home-messaging.js?v=3",
   "/static/market-notifications.js?v=1",
   "/static/room-availability.css?v=2",
   "/static/market-safety.css?v=1", "/static/market-safety.js?v=1",

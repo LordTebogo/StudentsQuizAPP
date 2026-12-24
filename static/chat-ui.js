@@ -875,11 +875,86 @@ window.ArounusChat.installWorkspace = role => {
         if(role==='lecturer')fillModules();
         return {rows,contacts};
       },
-      canReply:t=>role==='admin'||role==='student'&&['lecturer','landlord','admin'].includes(t.type)||role==='lecturer'&&['student','landlord','admin'].includes(t.type),
+      canReply:t=>role==='admin'||['student','lecturer','landlord','admin'].includes(t.type),
       send:(t,content,is_anonymous)=>post('/'+role+'/messages',{recipient_type:t.type,recipient_id:t.id||0,content,is_anonymous}),
       read:(t,rows)=>post('/'+role+'/messages/read',{message_ids:rows.map(m=>m.id)}),
       onRead:()=>{document.dispatchEvent(new Event('arounus-messages-read'))}
     });
+
+    const toolsPanel=document.createElement('div');
+    toolsPanel.className='chat-workspace-tools';
+    toolsPanel.innerHTML='<details class="chat-tool"><summary>Find people</summary><form class="chat-person-search"><input name="query" type="search" placeholder="Search registered names" required minlength="2"><button class="btn" type="submit">Search</button></form><div class="chat-person-results"></div></details><details class="chat-tool"><summary>Group chats</summary><button type="button" class="btn secondary" data-create-group>Create group</button><div data-group-list></div><div data-group-thread></div></details><details class="chat-tool module-assistant"><summary>Arounus module robot</summary><form><label>Module<select name="module_code"><option value="">Search all my modules</option></select></label><label>Question<textarea name="question" rows="2" maxlength="2000" placeholder="Ask about tasks, quizzes or live sessions" required></textarea></label><button class="btn" type="submit">Ask Arounus</button></form><div class="module-assistant-followups"><button type="button" data-quick="Show available tasks and quizzes" class="btn secondary">Available tasks and quizzes</button><button type="button" data-quick="Are there any active live sessions?" class="btn secondary">Live sessions</button></div><div class="module-assistant-answer" aria-live="polite"></div></details>';
+    card.insertBefore(toolsPanel,card.querySelector('#studentMessagesList,#workspaceChats'));
+    const path=tail=>'/'+role+'/'+tail;
+    const searchPeople=q=>request(role==='admin'?'/admin/chat-people?q='+encodeURIComponent(q):path('message-people?q='+encodeURIComponent(q)));
+    const searchForm=toolsPanel.querySelector('.chat-person-search'), peopleResults=toolsPanel.querySelector('.chat-person-results');
+    searchForm.addEventListener('submit',async e=>{
+      e.preventDefault();peopleResults.textContent='Searching…';
+      try{
+        const people=await searchPeople(searchForm.elements.query.value.trim());
+        peopleResults.replaceChildren();
+        for(const person of people){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=person.full_name+' · '+roleName(person.type);btn.onclick=()=>chat.open(person.type,person.id,person.full_name,person.profile_image_url);peopleResults.append(btn)}
+        if(!people.length)peopleResults.textContent='No active accounts matched.';
+      }catch(error){peopleResults.textContent=error.message}
+    });
+    const groupList=toolsPanel.querySelector('[data-group-list]'), groupThread=toolsPanel.querySelector('[data-group-thread]');
+    async function loadGroups(){
+      try{
+        const data=await request(path('chat-groups'));groupList.replaceChildren();
+        for(const group of data.items||[]){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=group.name+' · '+group.member_count+' members';btn.onclick=()=>openGroup(group.id);groupList.append(btn)}
+        if(!data.items?.length)groupList.textContent='No groups yet.';
+      }catch(error){groupList.textContent=error.message}
+    }
+    async function chooseMember(title){
+      const q=prompt(title+' — search at least two letters of a name');if(!q||q.trim().length<2)return null;
+      const found=await searchPeople(q.trim());if(!found.length){alert('No matching registered accounts.');return null}
+      const selected=Number(prompt(found.map((p,i)=>(i+1)+'. '+p.full_name+' · '+roleName(p.type)).join('\n')+'\nEnter a number:'))-1;
+      const person=found[selected];return person?{member_type:person.type,member_id:person.id}:null;
+    }
+    toolsPanel.querySelector('[data-create-group]').onclick=async()=>{
+      const name=prompt('Group name');if(!name?.trim())return;
+      try{const members=[];const member=await chooseMember('Invite a member');if(member)members.push(member);
+        const group=await post(path('chat-groups'),{name:name.trim(),members});await loadGroups();await openGroup(group.id);
+      }catch(error){alert(error.message)}
+    };
+    async function openGroup(id){
+      try{
+        const detail=await request(path('chat-groups/'+id)),group=detail.group;
+        groupThread.innerHTML='<h3>'+esc(group.name)+'</h3><div class="group-message-log"></div><form class="group-message-form"><input name="message" required maxlength="2000" placeholder="Message the group"><button type="submit" class="btn">Send</button></form><button type="button" class="btn secondary" data-refresh>Refresh</button>';
+        const log=groupThread.querySelector('.group-message-log');
+        for(const row of detail.items||[]){const item=document.createElement('div');item.className='group-message';item.textContent=row.sender_name+': '+row.content;log.append(item)}
+        groupThread.querySelector('form').onsubmit=async e=>{e.preventDefault();const value=e.target.elements.message.value.trim();if(value){await post(path('chat-groups/'+id+'/messages'),{content:value});await openGroup(id)}};
+        groupThread.querySelector('[data-refresh]').onclick=()=>openGroup(id);
+        if(group.is_admin){
+          const controls=document.createElement('div');controls.className='chat-workspace-tools';
+          for(const [label,action] of [
+            ['Rename',async()=>{const name=prompt('Group name',group.name);if(name?.trim())await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim()})})}],
+            ['Add member',async()=>{const member=await chooseMember('Add member');if(member)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({add_members:[member]})})}],
+            ['Remove member',async()=>{const people=detail.members.filter(m=>!m.is_admin&&m.type!=='admin');if(!people.length)return;const index=Number(prompt(people.map((p,i)=>(i+1)+'. '+p.name).join('\n')+'\nEnter a number:'))-1;const member=people[index];if(member)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({remove_members:[{member_type:member.type,member_id:member.id}]})})}],
+            ['Delete group',async()=>{if(confirm('Delete this group and all its messages?')){await request(path('chat-groups/'+id),{method:'DELETE'});groupThread.replaceChildren();return false}}]
+          ]){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=label;btn.onclick=async()=>{try{const result=await action();await loadGroups();if(result!==false)await openGroup(id)}catch(error){alert(error.message)}};controls.append(btn)}
+          groupThread.append(controls);
+        }
+      }catch(error){groupThread.textContent=error.message}
+    }
+    toolsPanel.querySelectorAll('details')[1].addEventListener('toggle',e=>{if(e.target.open)loadGroups()});
+    const assistant=toolsPanel.querySelector('.module-assistant'),form=assistant.querySelector('form'),answer=assistant.querySelector('.module-assistant-answer'),select=form.elements.module_code;
+    request(path('module-assistant/modules')).then(items=>{for(const item of items){const option=document.createElement('option');option.value=item.module_code;option.textContent=item.module_name||item.module_code;select.append(option)}}).catch(()=>{});
+    async function ask(question){
+      answer.textContent='Searching Arounus…';
+      try{
+        const result=await post(path('module-assistant'),{question,module_code:select.value});answer.replaceChildren();
+        const copy=document.createElement('p');copy.textContent=result.answer;copy.style.whiteSpace='pre-wrap';answer.append(copy);
+        for(const source of result.sources||[]){
+          if(!/^\/(?:students\?module=[A-Za-z0-9_-]+&quiz=\d+|students\/lessons\?lesson=\d+|live\?module=[A-Za-z0-9_-]+&tutor=\d+)$/.test(source.url))continue;
+          const link=document.createElement('a');link.href=source.url;link.textContent=source.label;link.className='module-robot-link';answer.append(link);
+        }
+        for(const question of result.follow_up_questions||[]){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=question;btn.onclick=()=>{form.elements.question.value=question;ask(question)};answer.append(btn)}
+      }catch(error){answer.textContent=error.message}
+    }
+    form.onsubmit=e=>{e.preventDefault();ask(form.elements.question.value.trim())};
+    assistant.querySelectorAll('[data-quick]').forEach(b=>b.onclick=()=>{form.elements.question.value=b.dataset.quick;ask(b.dataset.quick)});
+
     if(role==='admin')window.openAdminChat=async(type,id,name)=>{window.showAdminArea?.('people',false);card.hidden=false;await chat.refresh();chat.open(type,id,name);card.scrollIntoView({behavior:'smooth',block:'start'})};
     function fillModules(){const select=card.querySelector('[name=module_code]');if(!select)return;const old=select.value;select.innerHTML=[...new Set(people.flatMap(p=>p.module_codes||[]))].sort().map(c=>'<option value="'+esc(c)+'">'+esc(window.moduleLabel?.(c)||c)+'</option>').join('');if([...select.options].some(o=>o.value===old))select.value=old}
     if(role!=='student'){
