@@ -9823,6 +9823,22 @@ def _frontend_page(filename: str):
     return serve_page
 
 
+_PRIMARY_LEARNING_HOSTS = {"arounus.com", "www.arounus.com"}
+_MARKET_ROOT_QUERY_KEYS = {
+    "market", "listing", "saved", "sell", "create", "tour", "account",
+    "campus", "q", "max", "sort", "category",
+}
+
+
+def _root_frontend_page(request: Request):
+    """Default the primary domain to Learning; preserve legacy market links."""
+    hostname = (request.url.hostname or "").lower().rstrip(".")
+    if hostname not in _PRIMARY_LEARNING_HOSTS:
+        return _frontend_page("index.html")()
+    if _MARKET_ROOT_QUERY_KEYS.intersection(request.query_params.keys()):
+        return RedirectResponse(url=f"/market?{request.url.query}", status_code=307)
+    return _frontend_page("academics.html")()
+
 @app.get("/students/android/download", include_in_schema=False)
 def download_student_android_app():
     return FileResponse(
@@ -9856,16 +9872,17 @@ def service_worker():
 # These routes must be registered before the catch-all /static file mount.
 for friendly_path, filename in FRONTEND_PAGES.items():
     route_name = filename.removesuffix(".html")
+    page_handler = _root_frontend_page if friendly_path == "/" else _frontend_page(filename)
     app.add_api_route(
         friendly_path,
-        _frontend_page(filename),
+        page_handler,
         methods=["GET"],
         name=f"frontend_{route_name}",
         include_in_schema=False,
     )
     app.add_api_route(
         f"/static/{filename}",
-        _legacy_frontend_redirect(friendly_path),
+        _legacy_frontend_redirect("/market" if friendly_path == "/" else friendly_path),
         methods=["GET"],
         name=f"legacy_frontend_{route_name}",
         include_in_schema=False,
@@ -9904,7 +9921,7 @@ def security_txt():
     return Response(body, media_type="text/plain", headers={"Cache-Control": "public, max-age=86400"})
 
 
-_NOT_FOUND_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Page not found | Arounus</title><link rel="icon" type="image/png" href="/static/icons/favicon-96x96.png?v=5"><link rel="stylesheet" href="/static/style.css"><style>body{background:#f5f8f6;color:#18312d}.nf{max-width:560px;margin:12vh auto;padding:32px;background:#fff;border:1px solid #d5e4db;border-radius:20px;text-align:center}.nf a{display:inline-block;margin:8px;padding:12px 18px;border-radius:10px;background:#087f70;color:#fff;font-weight:700;text-decoration:none}.nf a+a{background:#e7f5ed;color:#10291f}</style></head><body><main class="nf"><p>404</p><h1>This page isn't here</h1><p>The listing may have been removed, or the link is mistyped.</p><a href="/">Browse local listings</a><a href="/learning">Go to Learning</a></main></body></html>"""
+_NOT_FOUND_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Page not found | Arounus</title><link rel="icon" type="image/png" href="/static/icons/favicon-96x96.png?v=5"><link rel="stylesheet" href="/static/style.css"><style>body{background:#f5f8f6;color:#18312d}.nf{max-width:560px;margin:12vh auto;padding:32px;background:#fff;border:1px solid #d5e4db;border-radius:20px;text-align:center}.nf a{display:inline-block;margin:8px;padding:12px 18px;border-radius:10px;background:#087f70;color:#fff;font-weight:700;text-decoration:none}.nf a+a{background:#e7f5ed;color:#10291f}</style></head><body><main class="nf"><p>404</p><h1>This page isn't here</h1><p>The listing may have been removed, or the link is mistyped.</p><a href="/market">Browse local listings</a><a href="/learning">Go to Learning</a></main></body></html>"""
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -10032,7 +10049,7 @@ def public_market_listing(kind: str, listing_id: str, db: Session = Depends(get_
 <title>{escape(title)} | Arounus</title><meta name="description" content="{escape(description)}"><meta name="robots" content="{'noindex,follow' if is_demo else 'index,follow'}"><link rel="canonical" href="{path}">
 <meta property="og:type" content="product"><meta property="og:title" content="{escape(title)}"><meta property="og:description" content="{escape(description)}"><meta property="og:url" content="{path}">{image_meta}
 <meta name="twitter:card" content="summary_large_image">{structured_html}<link rel="stylesheet" href="/static/room-availability.css?v=2"><link rel="stylesheet" href="/static/market-safety.css?v=1"><script src="/static/market-safety.js?v=1" defer></script><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/site-footer.css?v=2"><link rel="stylesheet" href="/static/arounus-interface.css?v=1"><script src="/static/arounus-interface.js?v=1" defer></script><style>body{{background:#f5f8f6;color:#18312d}}.listing-page{{max-width:820px;margin:30px auto;padding:28px;background:white;border:1px solid #d5e4db;border-radius:20px}}.photo{{width:100%;max-height:460px;object-fit:cover;border-radius:14px}}.listing-page p{{line-height:1.6}}.listing-page a{{color:#087c6f}}@media(max-width:650px){{.listing-page{{margin:12px;padding:18px}}}}</style></head>
-<body class="arounus-interface"><script src="/static/app-traffic.js?v=1" defer></script><script src="/static/market-agent-contact.js?v=1" defer></script><main class="listing-page"><p><a href="/">← Browse local market</a></p>{'<p><strong>Example only — this is not a real offer.</strong></p>' if is_demo else ''}<h1>{escape(title)}</h1>{room_status_html}{image_html}<p>{escape(data.get('campus') or 'Location not specified')}{' · ' + escape(data.get('area')) if data.get('area') else ''}</p><p><strong>{escape(price)}</strong></p>{'<p>Listed by ' + escape(seller) + '</p>' if seller and not is_demo else ''}<p>{escape(full_description)}</p>{('<p><strong>Provider contact:</strong> ' + contact_html + '</p>' + contact_notice + '<p class="market-contact-note">Contact the provider directly using these details, or <a href="/?listing=' + kind + '-' + str(listing_id) + '">open this listing on the market</a> and sign in to message them. In-app messages are linked to your account. Phone, WhatsApp and website contact happens outside Arounus. <a href="/trust#contact">How contact works</a>.</p><p class="market-verification-note">Provider identity, ownership and availability are not independently verified. ' + ('Rooms are reviewed for publication; approval is not a property inspection.' if kind == 'room' else 'Other listings can publish automatically.') + ' <a href="/trust#verification">What we check</a>.</p><p><a href="/trust?listing=' + kind + '-' + str(listing_id) + '#report" data-report-listing="' + kind + '-' + str(listing_id) + '" data-report-title="' + escape(title) + '">Report stale or suspicious listing</a></p>') if not is_demo else ''}<p>Check the listing and provider independently before paying. <a href="/trust#safety">Read market safety guidance</a>.</p><p><a href="/">Find more listings</a></p></main>{footer_html}</body></html>"""
+<body class="arounus-interface"><script src="/static/app-traffic.js?v=1" defer></script><script src="/static/market-agent-contact.js?v=1" defer></script><main class="listing-page"><p><a href="/market">← Browse local market</a></p>{'<p><strong>Example only — this is not a real offer.</strong></p>' if is_demo else ''}<h1>{escape(title)}</h1>{room_status_html}{image_html}<p>{escape(data.get('campus') or 'Location not specified')}{' · ' + escape(data.get('area')) if data.get('area') else ''}</p><p><strong>{escape(price)}</strong></p>{'<p>Listed by ' + escape(seller) + '</p>' if seller and not is_demo else ''}<p>{escape(full_description)}</p>{('<p><strong>Provider contact:</strong> ' + contact_html + '</p>' + contact_notice + '<p class="market-contact-note">Contact the provider directly using these details, or <a href="/?listing=' + kind + '-' + str(listing_id) + '">open this listing on the market</a> and sign in to message them. In-app messages are linked to your account. Phone, WhatsApp and website contact happens outside Arounus. <a href="/trust#contact">How contact works</a>.</p><p class="market-verification-note">Provider identity, ownership and availability are not independently verified. ' + ('Rooms are reviewed for publication; approval is not a property inspection.' if kind == 'room' else 'Other listings can publish automatically.') + ' <a href="/trust#verification">What we check</a>.</p><p><a href="/trust?listing=' + kind + '-' + str(listing_id) + '#report" data-report-listing="' + kind + '-' + str(listing_id) + '" data-report-title="' + escape(title) + '">Report stale or suspicious listing</a></p>') if not is_demo else ''}<p>Check the listing and provider independently before paying. <a href="/trust#safety">Read market safety guidance</a>.</p><p><a href="/market">Find more listings</a></p></main>{footer_html}</body></html>"""
     return HTMLResponse(body, headers={"Cache-Control": "public, max-age=60"})
 
 

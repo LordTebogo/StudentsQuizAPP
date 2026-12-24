@@ -1,4 +1,4 @@
-const OFFLINE_VERSION = "v119";
+const OFFLINE_VERSION = "v120";
 const SHELL_CACHE = `nucleocampus-shell-${OFFLINE_VERSION}`;
 const DATA_CACHE = `nucleocampus-data-${OFFLINE_VERSION}`;
 const EXTERNAL_CACHE = `nucleocampus-external-${OFFLINE_VERSION}`;
@@ -58,7 +58,7 @@ const LEGACY_PAGE_URLS = {
   'student.html': '/students', 'lecturer.html': '/lecturers',
   'lessons_student.html': '/students/lessons', 'lessons_lecturer.html': '/lecturers/lessons',
   'tutor_guide.html': '/lecturers/guide', 'live_lesson.html': '/live',
-  'fun.html': '/community', 'index.html': '/', 'marketing.html': '/market',
+  'fun.html': '/community', 'index.html': '/market', 'marketing.html': '/market',
   'admin.html': '/admin', 'pdf_tools.html': '/tools/pdf',
   'media_compressor.html': '/tools/media', 'trust.html': '/trust',
   'premium.html': '/premium', 'comrade.html': '/comrade',
@@ -122,6 +122,10 @@ async function cacheResponse(cacheName, key, response) {
 function isMarketNavigation(url) {
   if (url.pathname === '/market') return true;
   if (url.pathname !== '/' && url.pathname !== '/src') return false;
+  if (url.pathname === '/' && ['arounus.com', 'www.arounus.com'].includes(url.hostname)) {
+    return ['market', 'listing', 'saved', 'sell', 'create', 'tour', 'account',
+      'campus', 'q', 'max', 'sort', 'category'].some(key => url.searchParams.has(key));
+  }
   return !url.searchParams.has('role') && !url.searchParams.has('mode') && url.hash !== '#register';
 }
 
@@ -223,7 +227,8 @@ self.addEventListener("fetch", event => {
           await caches.match('/')
         ];
         if (isMarketNavigation(url)) {
-          return candidates.find(isCachedMarketPage) || new Response(
+          const marketPage = await caches.match('/market');
+          return [...candidates, marketPage].find(isCachedMarketPage) || new Response(
             '<!doctype html><html lang="en"><title>Market offline</title><p>The market is unavailable offline. <a href="/market">Try again</a>.</p></html>',
             {status: 503, headers: {'Content-Type': 'text/html; charset=utf-8'}}
           );
