@@ -716,3 +716,27 @@ dialog.chat-tool-dialog::backdrop, dialog.chat-people-dialog::backdrop { backgro
   .chat-connect.chat-is-open .chat-conversation { display: flex; }
   .arounus-chat.chat-connect .chat-back { display: grid; }
 }
+
+/* Group conversations use the same timeline and composer as direct chats. */
+.arounus-chat .chat-group-settings-button { display:grid;place-items:center;flex:0 0 40px;width:40px;height:40px;padding:0;border:1px solid var(--chat-line);border-radius:12px;background:#f8f8fb;color:var(--chat-deep);cursor:pointer; }
+.arounus-chat .chat-group-settings-button:hover { background:#eeebfa; }
+.chat-group-settings-button .chat-icon { width:20px;height:20px; }
+.chat-received .chat-sender-name { color:#4f389a;font-weight:750; }
+.chat-group-info { display:grid;justify-items:center;text-align:center;padding:10px 0 22px;gap:6px;border-bottom:1px solid #e6e6ed; }
+.chat-group-info .chat-avatar { width:64px;height:64px;border-radius:20px;font-size:1.2rem; }
+.chat-group-info h3,.chat-group-info p { margin:0;overflow-wrap:anywhere; }
+.chat-group-info p { color:#687383;font-size:.9rem; }
+.chat-group-settings h4 { margin:18px 0 8px;color:#18243a; }
+.chat-group-members { display:grid;max-height:34vh;overflow:auto;border:1px solid #e6e6ed;border-radius:14px; }
+.chat-group-member { display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid #e6e6ed; }
+.chat-group-member:last-child { border-bottom:0; }
+.chat-group-member > div { flex:1;min-width:0; }
+.chat-group-member strong { display:block;overflow-wrap:anywhere;color:#18243a; }
+.chat-group-member small { display:block;color:#687383; }
+.chat-group-member .chat-avatar { width:36px;height:36px;border-radius:11px; }
+.chat-group-admin { padding:4px 8px;border-radius:99px;background:#e4f7ef;color:#087564;font-size:.75rem;font-weight:700; }
+.chat-group-actions,.chat-group-danger { display:flex;flex-wrap:wrap;gap:8px;margin-top:14px; }
+.chat-group-danger { border-top:1px solid #e6e6ed;padding-top:14px; }
+.chat-group-settings .chat-group-danger-button { color:#a22036;border-color:#e9c5ce;background:#fff3f5; }
+.chat-group-settings .chat-group-danger-button:hover { background:#fce5e9; }
+@media(max-width:560px){.arounus-chat .chat-group-settings-button{width:34px;height:34px;flex-basis:34px}.chat-group-member{padding:8px;gap:7px}.chat-group-member .btn{padding:6px 8px;font-size:.75rem}}

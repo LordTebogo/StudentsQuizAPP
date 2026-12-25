@@ -23,7 +23,10 @@
         return {rows:await request('/'+role+'/messages'),contacts,pins:pinData?.items};
       },
       setPin:(peer_type,peer_id,pinned)=>request('/'+role+'/chat-pins',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_type,peer_id,pinned})}),
-      openGroup:id=>location.assign((role==='student'?'/students/messages':'/lecturers/messages')+'?group='+encodeURIComponent(id)),
+      groupDetail:id=>request('/'+role+'/chat-groups/'+id),
+      groupSync:(id,revision)=>request('/'+role+'/chat-groups/'+id+'/sync?revision='+encodeURIComponent(revision)),
+      groupSend:(id,content)=>request('/'+role+'/chat-groups/'+id+'/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content})}),
+      groupSettings:id=>location.assign((role==='student'?'/students/messages':'/lecturers/messages')+'?group='+encodeURIComponent(id)+'&settings=1'),
       openGroups:()=>location.assign((role==='student'?'/students/messages':'/lecturers/messages')+'?groups=1'),
       openRobot:()=>location.assign((role==='student'?'/students/messages':'/lecturers/messages')+'?robot=1'),
       anonymous:role==='student',

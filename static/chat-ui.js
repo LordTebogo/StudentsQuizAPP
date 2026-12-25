@@ -1,4 +1,4 @@
-/* Shared private conversation view. Drafts stay in memory for this view only. */
+/* Shared private and group conversation view. Drafts stay in memory for this view only. */
 (() => {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const roleName = type => ({student:'Learner',lecturer:'Tutor',landlord:'Market contact',admin:'Administrator',group:'Group chat'}[type] || 'Private conversation');
@@ -24,6 +24,7 @@
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
     pin: '<path d="m16 3 5 5-3 1-3 5v3l-2 2-8-8 2-2h3l5-3 1-3ZM9 15l-5 5"/>',
     newChat: '<path d="M20 16a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Z"/><path d="M12 8v6m-3-3h6"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1M5.6 18.4l2.1-2.1m8.6-8.6 2.1-2.1"/>',
     group: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 3 4v2"/>',
     sparkle: '<path d="M12 2l2.5 6.5L21 11l-6.5 2.5L12 20l-2.5-6.5L3 11l6.5-2.5L12 2Z"/>',
     refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1"/>',
@@ -589,6 +590,8 @@
     let rows=[],contacts=[],selected=null,filter='',unreadOnly=false,busy=false,loading=false,dead=false,timer,signature='',messagesLoaded=false;
     let syncRevision='',lastDirectoryRefresh=0,deliverySending=false,sendRevision=0;
     const drafts=new Map(),readPending=new Set(),pending=new Map(); let threads=new Map();
+    const groupCache=new Map(), groupLoading=new Set();
+    let groupSyncBusy=false;
     let pins=new Set(),pinRevision=0,pinsReady=false;const pinBusy=new Set();
     host.classList.add('arounus-chat');
     host.classList.toggle('chat-connect',!!config.connect);
@@ -714,7 +717,16 @@
       media?.syncPlayback(rows);
       scheduleExpiry();
       threads=new Map();
-      contacts.forEach(c=>threads.set(`${c.type}:${c.id}`,{...c,key:`${c.type}:${c.id}`,messages:[],unread:0}));
+      contacts.forEach(c=>{
+        const key=`${c.type}:${c.id}`,t={...c,key,messages:[],unread:0};
+        const detail=c.type==='group'&&groupCache.get(key);
+        if(detail?.group){
+          t.messages=[...detail.items];
+          const latest=t.messages[t.messages.length-1];
+          if(latest&&(!t.latest||String(latest.created_at)>=String(t.latest.created_at)))t.latest=latest;
+        }
+        threads.set(key,t);
+      });
       [...rows,...pending.values()].sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))||a.id-b.id).forEach(r=>{
         const key=keyFor(r);let t=threads.get(key);
         if(!t){t={key,type:r.peer_type,id:r.peer_type==='admin'?0:r.peer_id,name:r.peer_name||'Arounus contact',image:r.peer_image_url,messages:[],unread:0,review:r.review_only};threads.set(key,t)}
@@ -773,9 +785,9 @@
       }
     }
     function remember() { const text=pane.querySelector('textarea'); if(text&&selected)drafts.set(selected,{text:text.value,anonymous:!!pane.querySelector('[name=anonymous]')?.checked}); }
-    function canReply(t) { return !t.review && (t.id!=null || t.type==='admin') && (!config.canReply || config.canReply(t)); }
+    function canReply(t) { if(t.type==='group')return !!config.groupSend&&!!groupCache.get(t.key)?.group; return !t.review && (t.id!=null || t.type==='admin') && (!config.canReply || config.canReply(t)); }
     async function markRead(t) {
-      if(document.hidden||!host.classList.contains('chat-is-open')||!host.getClientRects().length||!messagesLoaded||!t.unread||!config.read||readPending.has(t.key))return;
+      if(t.type==='group'||document.hidden||!host.classList.contains('chat-is-open')||!host.getClientRects().length||!messagesLoaded||!t.unread||!config.read||readPending.has(t.key))return;
       readPending.add(t.key);
       const unread=t.messages.filter(m=>m.unread);
       try { for(let i=0;i<unread.length;i+=500)await config.read(t,unread.slice(i,i+500)); const ids=new Set(unread.map(m=>m.id));rows.forEach(m=>{if(ids.has(m.id))m.unread=false}); const current=threads.get(t.key);if(current)current.unread=current.messages.filter(m=>m.unread).length;drawList();Promise.resolve(config.onRead?.()).catch(()=>{}); }
@@ -794,7 +806,10 @@
     }
 
     function renderTimeline(t) {
-      if (!messagesLoaded) return '<div class="chat-empty" role="status">Loading messages.</div>';
+      if(t.type==='group'){
+        const detail=groupCache.get(t.key);
+        if(!detail?.group)return detail?.error?'<div class="chat-empty" role="alert">'+esc(detail.error)+' <button type="button" class="chat-group-retry">Try again</button></div>':'<div class="chat-empty" role="status">Loading group messages.</div>';
+      } else if (!messagesLoaded) return '<div class="chat-empty" role="status">Loading messages.</div>';
       if (!t.messages.length) return '<div class="chat-empty">Send a message to start the conversation.</div>';
       let previousDay = '';
       return t.messages.map(m => {
@@ -805,7 +820,7 @@
           m.read_at ? ['Seen', 'read'] : m.delivered_at ? ['Delivered', 'delivered'] : ['Sent', 'sent'];
         return `${divider}<article class="chat-bubble ${m.is_outgoing ? 'chat-sent' : 'chat-received'}"
           ${m.local_key ? `data-local-key="${esc(m.local_key)}"` : ''}>
-          ${t.review ? `<strong>${esc(m.sender_name)}</strong>` : ''}
+          ${t.review || (t.type==='group'&&!m.is_outgoing) ? `<strong class="chat-sender-name">${esc(m.sender_name||'Group member')}</strong>` : ''}
           ${m.media && media && !t.review
             ? `<button type="button" class="chat-open-media" data-open-media="${esc(m.media.id)}">
                  ${icon('play')} <span>${mediaLabels[m.media.kind]}</span>
@@ -814,13 +829,14 @@
           <div class="chat-meta">
             ${m.is_anonymous ? '<span>Anonymous \u00b7</span>' : ''}
             <time datetime="${esc(m.created_at)}">${esc(date(m.created_at))}</time>
-            ${m.is_outgoing ? `<span class="chat-delivery" data-state="${state}" title="${state}">${icon(symbol)}<span>${state}</span></span>` : ''}
+            ${m.is_outgoing && (t.type!=='group'||m.pending||m.failed) ? `<span class="chat-delivery" data-state="${state}" title="${state}">${icon(symbol)}<span>${state}</span></span>` : ''}
           </div>
         </article>`;
       }).join('');
     }
     function renderComposer(t, draft) {
       if (!canReply(t)) {
+        if(t.type==='group')return '<p class="chat-read-only">Open the group before sending a message.</p>';
         const text = t.review ? 'This conversation is available for review.' :
           t.id == null ? "This sender's identity is private. Personal replies are unavailable." :
           'Replies are unavailable for this contact.';
@@ -831,12 +847,12 @@
           <textarea name="message" rows="1" maxlength="2000" placeholder="Write a message." required>${esc(draft.text || '')}</textarea>
         </label>
         <button type="submit" class="chat-send">${icon('send')}<span class="chat-send-label">Send<span class="chat-sr-only"> message</span></span></button>
-        ${media ? `<div class="chat-media-tools">
+        ${media && t.type!=='group' ? `<div class="chat-media-tools">
           <button type="button" data-compose-media="voice">${icon('mic')} Voice note</button>
           <button type="button" data-compose-media="video">${icon('video')} Video</button>
           <button type="button" data-compose-media="image">${icon('photo')} Photo</button>
         </div>` : ''}
-        ${config.anonymous ? `<label class="chat-anonymous">
+        ${config.anonymous && t.type!=='group' ? `<label class="chat-anonymous">
           <input name="anonymous" type="checkbox" ${draft.anonymous ? 'checked' : ''}> <span>Send anonymously</span>
           <small>Your name and photo will be hidden. Personal replies are unavailable.</small>
         </label>` : ''}
@@ -850,18 +866,18 @@
         pane.innerHTML = welcome;
         return;
       }
-      if(t.type==='group'&&config.openGroup){remember();selected=null;host.classList.remove('chat-is-open');pane.innerHTML=welcome;drawList();config.openGroup(t.id);return;}
+      if(t.type==='group'&&!config.groupDetail&&config.openGroup){remember();selected=null;host.classList.remove('chat-is-open');pane.innerHTML=welcome;drawList();config.openGroup(t.id);return;}
       if (selected !== key) remember();
       selected = key;
       host.classList.add('chat-is-open');
       drawList();
-      const status = t.review ? 'Conversation review' : [roleName(t.type), ...(t.module_codes || [])].join(' \u00b7 ');
+      const status = t.review ? 'Conversation review' : [t.type==='group'?`${t.member_count??groupCache.get(t.key)?.group?.member_count??0} members`:roleName(t.type), ...(t.module_codes || [])].join(' \u00b7 ');
       pane.innerHTML = `
         <header class="chat-header">
           <button class="chat-back" type="button" aria-label="Back to conversations">${icon('back')}</button>
           ${avatar(t.name, t.image)}
           <div><h3 tabindex="-1">${esc(t.name)}</h3><p title="${esc(status)}" aria-label="${esc(status)}">${esc(status)}</p></div>
-          ${t.review ? '' : `<span class="chat-private" aria-label="Private conversation">${icon('lock')}<span>Private</span></span>`}${canPin(t)?`<button type="button" class="chat-pin ${pins.has(pinKey(t))?'is-pinned':''}" data-header-pin aria-pressed="${pins.has(pinKey(t))}" aria-label="${pins.has(pinKey(t))?'Unpin':'Pin'} ${esc(t.name)}">${icon('pin')}</button>`:''}
+          ${t.type==='group'?`<button class="chat-group-settings-button" type="button" data-group-settings aria-label="Group settings" title="Group settings">${icon('settings')}</button>`:t.review ? '' : `<span class="chat-private" aria-label="Private conversation">${icon('lock')}<span>Private</span></span>`}${canPin(t)?`<button type="button" class="chat-pin ${pins.has(pinKey(t))?'is-pinned':''}" data-header-pin aria-pressed="${pins.has(pinKey(t))}" aria-label="${pins.has(pinKey(t))?'Unpin':'Pin'} ${esc(t.name)}">${icon('pin')}</button>`:''}
         </header>
         <div class="chat-log" role="log" aria-label="Conversation with ${esc(t.name)}" tabindex="0">${renderTimeline(t)}</div>
         ${renderComposer(t, drafts.get(key) || {})}`;
@@ -872,6 +888,8 @@
       });
       pane.querySelector('form')?.addEventListener('submit', send);
       pane.querySelector('[data-header-pin]')?.addEventListener('click',()=>togglePin(t));
+      pane.querySelector('[data-group-settings]')?.addEventListener('click',()=>config.groupSettings?.(t.id));
+      pane.querySelector('.chat-group-retry')?.addEventListener('click',()=>loadGroup(t,true));
       pane.querySelectorAll('[data-compose-media]').forEach(button => button.onclick = () => {
         media.compose(t, button.dataset.composeMedia, !!pane.querySelector('[name=anonymous]')?.checked);
       });
@@ -884,6 +902,7 @@
       log.scrollTop = log.scrollHeight;
       if (focus) pane.querySelector('h3').focus();
       markRead(t);
+      if(t.type==='group'&&!groupCache.has(t.key))loadGroup(t);
     }
     async function send(event) {
       event.preventDefault();if(busy)return;
@@ -894,10 +913,15 @@
       for(const [oldKey,item] of pending)if(item.failed&&keyFor(item)===key&&item.content===text)pending.delete(oldKey);
       busy=true;sendRevision++;drafts.set(key,{text:'',anonymous});form.elements.message.value='';pending.set(localKey,local);build();if(selected===key)open(key);status.textContent='';
       try {
-        const sent=await config.send(t,text,anonymous);
+        const sent=t.type==='group'?await config.groupSend(t.id,text):await config.send(t,text,anonymous);
         pending.delete(localKey);sendRevision++;
-        rows=rows.filter(row=>row.id!==sent.id);
-        rows.push({...sent,peer_type:t.type,peer_id:t.id,peer_name:t.name,peer_image_url:t.image,is_outgoing:true,unread:false});
+        if(t.type==='group'){
+          const detail=groupCache.get(key);
+          if(detail?.group){detail.items=[...detail.items.filter(row=>row.id!==sent.id),{...sent,is_outgoing:true}];detail.revision='';}
+        }else{
+          rows=rows.filter(row=>row.id!==sent.id);
+          rows.push({...sent,peer_type:t.type,peer_id:t.id,peer_name:t.name,peer_image_url:t.image,is_outgoing:true,unread:false});
+        }
         build();if(selected===key&&host.classList.contains('chat-is-open')){remember();open(key)}refresh();
       } catch(error) {
         local.pending=false;local.failed=true;build();
@@ -922,6 +946,40 @@
       log.innerHTML=renderTimeline(t);bindTimelineMedia(t);
       log.scrollTop=nearEnd?log.scrollHeight:scroll;
       markRead(t);
+    }
+    function applyGroupDetail(t,detail){
+      const group=detail.group;
+      groupCache.set(t.key,{...detail,items:detail.items||[],revision:''});
+      const c=contacts.find(c=>c.type==='group'&&String(c.id)===String(t.id));
+      if(c)Object.assign(c,{name:group.name,member_count:group.member_count,module_codes:group.module_code?[group.module_code]:[]});
+      else contacts.push({type:'group',id:t.id,name:group.name,member_count:group.member_count,module_codes:group.module_code?[group.module_code]:[]});
+      build();
+      if(selected===t.key&&host.classList.contains('chat-is-open')){remember();open(t.key);}
+    }
+    async function loadGroup(t,force=false){
+      if(!config.groupDetail||dead||groupLoading.has(t.key)||(!force&&groupCache.has(t.key)))return;
+      groupLoading.add(t.key);const generation=sendRevision;
+      try{
+        const detail=await config.groupDetail(t.id);
+        if(!dead&&threads.has(t.key)&&generation===sendRevision)applyGroupDetail(t,detail);
+      }catch(error){
+        if(!dead&&threads.has(t.key)&&!groupCache.get(t.key)?.group){groupCache.set(t.key,{error:error.message||'Could not load group messages.'});if(selected===t.key&&host.classList.contains('chat-is-open'))open(t.key);}
+      } finally {groupLoading.delete(t.key);}
+    }
+    async function syncSelectedGroup(){
+      const t=threads.get(selected);
+      if(!t||t.type!=='group'||!config.groupSync||!host.classList.contains('chat-is-open')||groupSyncBusy||busy||dead)return;
+      const detail=groupCache.get(t.key);
+      if(!detail?.group){if(!detail)loadGroup(t);return;}
+      if(groupLoading.has(t.key))return;
+      groupSyncBusy=true;const generation=sendRevision;
+      try{
+        const result=await config.groupSync(t.id,detail.revision||'');
+        if(dead||groupCache.get(t.key)!==detail||generation!==sendRevision)return;
+        detail.revision=result.revision||'';
+        if(result.changed&&Array.isArray(result.items)){detail.items=result.items;build();if(selected===t.key)updateTimeline();}
+      }catch(error){if(selected===t.key)status.textContent=error.message||'Group messages will retry shortly.';}
+      finally{groupSyncBusy=false;}
     }
     async function quickRefresh() {
       if(!config.sync||loading||busy||dead||!messagesLoaded)return;
@@ -960,9 +1018,10 @@
       filters.forEach(option => option.setAttribute('aria-pressed', String(option === button)));
       drawList();
     }));
-    host.querySelector('.chat-refresh').addEventListener('click',refresh);
+    host.querySelector('.chat-refresh').addEventListener('click',()=>{refresh();const t=threads.get(selected);if(t?.type==='group'){if(groupCache.get(t.key)?.group)groupCache.get(t.key).revision='';else loadGroup(t,true);syncSelectedGroup();}});
     function openNotificationTarget(messageId, peerType, peerId){
       let thread;
+      if(peerType==='group'&&/^\d+$/.test(String(peerId))){thread=threads.get('group:'+Number(peerId));if(thread){open(thread.key,true);return true;}if(config.groupDetail){api.open('group',Number(peerId),'Group chat');return true;}}
       if(messageId) {
         thread=[...threads.values()].find(t=>!t.review&&t.messages.some(m=>String(m.id)===String(messageId)));
       } else if(['student','lecturer','admin','landlord'].includes(peerType)&&/^\d+$/.test(String(peerId))){
@@ -972,10 +1031,10 @@
       status.textContent='This conversation or message is no longer available on your account.';
       return false;
     }
-    function pollVisible(){if(!host.isConnected){api.destroy();return}if(!document.hidden&&!host.closest('[hidden],.hidden')&&(!host.closest('dialog')||host.closest('dialog').open)&&host.getClientRects().length){if(!config.sync||!messagesLoaded||Date.now()-lastDirectoryRefresh>=30000)refresh();else quickRefresh();}}
+    function pollVisible(){if(!host.isConnected){api.destroy();return}if(!document.hidden&&!host.closest('[hidden],.hidden')&&(!host.closest('dialog')||host.closest('dialog').open)&&host.getClientRects().length){if(!config.sync||!messagesLoaded||Date.now()-lastDirectoryRefresh>=30000)refresh();else quickRefresh();syncSelectedGroup();}}
     timer=setInterval(pollVisible,config.sync?2500:10000);
     document.addEventListener('visibilitychange',pollVisible);
-    const api={refresh,openNotificationTarget,open:(type,id,name,image,module_codes)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image,module_codes:module_codes||[]});build()}open(key,true)},isPinned:(type,id)=>pins.has(`${type}:${id}`),togglePin:(type,id)=>togglePin({type,id,key:`${type}:${id}`}),destroy:()=>{dead=true;clearInterval(timer);document.removeEventListener('visibilitychange',pollVisible);clearTimeout(expiryTimer);media?.destroy();peopleDialog?.remove();drafts.clear()},get count(){return rows.length}};
+    const api={refresh,openNotificationTarget,refreshGroup:id=>{const t=threads.get('group:'+id);if(t)return loadGroup(t,true)},removeGroup:id=>{const key='group:'+id;groupCache.delete(key);contacts=contacts.filter(c=>!(c.type==='group'&&String(c.id)===String(id)));for(const [k,m] of pending)if(keyFor(m)===key)pending.delete(k);drafts.delete(key);if(selected===key)open(null);build();},open:(type,id,name,image,module_codes)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image,module_codes:module_codes||[]});build()}open(key,true)},isPinned:(type,id)=>pins.has(`${type}:${id}`),togglePin:(type,id)=>togglePin({type,id,key:`${type}:${id}`}),destroy:()=>{dead=true;clearInterval(timer);document.removeEventListener('visibilitychange',pollVisible);clearTimeout(expiryTimer);media?.destroy();peopleDialog?.remove();drafts.clear();groupCache.clear()},get count(){return rows.length}};
     host._arounusChat=api;api.ready=refresh();return api;
   }
   window.ArounusChat={mount,avatar,mediaApi};
@@ -1023,7 +1082,10 @@ window.ArounusChat.installWorkspace = role => {
         return {rows,contacts,pins:pinData?.items};
       },
       setPin:(peer_type,peer_id,pinned)=>request('/'+role+'/chat-pins',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_type,peer_id,pinned})}),
-      openGroup:id=>openWorkspaceTool('group',id),
+      groupDetail:id=>request('/'+role+'/chat-groups/'+id),
+      groupSync:(id,revision)=>request('/'+role+'/chat-groups/'+id+'/sync?revision='+encodeURIComponent(revision)),
+      groupSend:(id,content)=>post('/'+role+'/chat-groups/'+id+'/messages',{content}),
+      groupSettings:id=>openGroupSettings(id),
       openGroups:()=>openWorkspaceTool('group'),
       openRobot:()=>openWorkspaceTool('robot'),
       canReply:t=>role==='admin'||['student','lecturer','landlord','admin'].includes(t.type),
@@ -1037,29 +1099,28 @@ window.ArounusChat.installWorkspace = role => {
     const toolsPanel=document.createElement('dialog');
     toolsPanel.className='chat-tool-dialog';
     toolsPanel.setAttribute('aria-label','Chat tools');
-    toolsPanel.innerHTML='<div class="chat-dialog-heading"><h2 data-tool-title>Group chats</h2><button type="button" data-close aria-label="Close chat tools">x</button></div><section class="chat-tool" data-group-panel><button type="button" class="btn secondary" data-create-group>Create group</button><div data-group-list></div><div data-group-thread></div></section><section class="chat-tool module-assistant" data-robot-panel hidden><form><label>Module<select name="module_code"><option value="">Search all my modules</option></select></label><label>Question<textarea name="question" rows="2" maxlength="2000" placeholder="Ask about tasks, quizzes or live sessions" required></textarea></label><button class="btn" type="submit">Ask Arounus</button></form><div class="module-assistant-followups"><button type="button" data-quick="Show available tasks and quizzes" class="btn secondary">Available tasks and quizzes</button><button type="button" data-quick="Are there any active live sessions?" class="btn secondary">Live sessions</button></div><div class="module-assistant-answer" aria-live="polite"></div></section>';
+    toolsPanel.innerHTML='<div class="chat-dialog-heading"><h2 data-tool-title>Group chats</h2><button type="button" data-close aria-label="Close chat tools">x</button></div><section class="chat-tool" data-group-panel><button type="button" class="btn secondary" data-create-group>Create group</button><div data-group-list></div></section><section class="chat-tool chat-group-settings" data-group-settings-panel hidden></section><section class="chat-tool module-assistant" data-robot-panel hidden><form><label>Module<select name="module_code"><option value="">Search all my modules</option></select></label><label>Question<textarea name="question" rows="2" maxlength="2000" placeholder="Ask about tasks, quizzes or live sessions" required></textarea></label><button class="btn" type="submit">Ask Arounus</button></form><div class="module-assistant-followups"><button type="button" data-quick="Show available tasks and quizzes" class="btn secondary">Available tasks and quizzes</button><button type="button" data-quick="Are there any active live sessions?" class="btn secondary">Live sessions</button></div><div class="module-assistant-answer" aria-live="polite"></div></section>';
     card.appendChild(toolsPanel);
     toolsPanel.querySelector('[data-close]').onclick=()=>toolsPanel.close();
     const path=tail=>'/'+role+'/'+tail;
     const searchPeople=q=>request(role==='admin'?'/admin/chat-people?q='+encodeURIComponent(q):path('message-people?q='+encodeURIComponent(q)));
-    const groupList=toolsPanel.querySelector('[data-group-list]'), groupThread=toolsPanel.querySelector('[data-group-thread]');
-    let activeGroupId=null,groupRevision='',groupSyncTimer=null,groupSyncBusy=false,groupRequest=0;
-    function stopGroupSync(){activeGroupId=null;groupRevision='';groupRequest++;clearInterval(groupSyncTimer);groupSyncTimer=null}
-    toolsPanel.addEventListener('close',stopGroupSync);
-    function openWorkspaceTool(kind,id){
-      const group=kind==='group';
-      stopGroupSync();
-      toolsPanel.querySelector('[data-group-panel]').hidden=!group;
-      toolsPanel.querySelector('[data-robot-panel]').hidden=group;
-      const title=group?'Group chats':'Study buddy';
+    const groupList=toolsPanel.querySelector('[data-group-list]'), settingsPanel=toolsPanel.querySelector('[data-group-settings-panel]');
+    let settingsRequest=0;
+    toolsPanel.addEventListener('close',()=>{settingsRequest++;});
+    function showTool(kind){
+      toolsPanel.querySelector('[data-group-panel]').hidden=kind!=='group';
+      toolsPanel.querySelector('[data-robot-panel]').hidden=kind!=='robot';
+      settingsPanel.hidden=kind!=='settings';
+      const title=kind==='group'?'Group chats':kind==='settings'?'Group settings':'Study buddy';
       toolsPanel.querySelector('[data-tool-title]').textContent=title;
       toolsPanel.setAttribute('aria-label',title);
       if(!toolsPanel.open)toolsPanel.showModal();
-      if(group){
-        groupThread.replaceChildren();
-        loadGroups();
-        if(id)openGroup(id);
-      }
+    }
+    function openWorkspaceTool(kind,id){
+      settingsRequest++;
+      if(kind==='group'&&id){openGroup(id);return;}
+      showTool(kind);
+      if(kind==='group')loadGroups();
     }
     async function loadGroups(){
       try{
@@ -1093,50 +1154,41 @@ window.ArounusChat.installWorkspace = role => {
     toolsPanel.querySelector('[data-create-group]').onclick=async()=>{
       const name=prompt('Group name');if(!name?.trim())return;
       try{const module=prompt('Module code (optional; leave blank for a general group)');if(module===null)return;const module_code=module.trim().toUpperCase();const members=await chooseMembers('Invite members',module_code);if(members===null)return;
-        const group=await post(path('chat-groups'),{name:name.trim(),module_code,members});await chat.refresh();await loadGroups();await openGroup(group.id);
+        const group=await post(path('chat-groups'),{name:name.trim(),module_code,members});await chat.refresh();openGroup(group.id,group.name);
       }catch(error){alert(error.message)}
     };
-    function renderGroupMessages(log,items){
-      if(!log)return;
-      const nearEnd=log.scrollHeight-log.scrollTop-log.clientHeight<60,scroll=log.scrollTop;
-      log.replaceChildren();
-      for(const row of items||[]){const item=document.createElement('div');item.className='group-message';item.textContent=row.sender_name+': '+row.content;log.append(item)}
-      log.scrollTop=nearEnd?log.scrollHeight:scroll;
+    function openGroup(id,name){
+      if(toolsPanel.open)toolsPanel.close();
+      chat.open('group',id,name||savedGroups.find(g=>String(g.id)===String(id))?.name||'Group chat');
     }
-    async function syncGroupMessages(){
-      if(groupSyncBusy||!activeGroupId||!toolsPanel.open||document.hidden||!groupThread.querySelector('.group-message-log'))return;
-      const id=activeGroupId,requestNumber=groupRequest;groupSyncBusy=true;
-      try{const result=await request(path('chat-groups/'+id+'/sync?revision='+encodeURIComponent(groupRevision)));if(activeGroupId!==id||requestNumber!==groupRequest)return;groupRevision=result.revision||'';if(result.changed)renderGroupMessages(groupThread.querySelector('.group-message-log'),result.items)}catch(_){}
-      finally{groupSyncBusy=false}
-    }
-    async function openGroup(id){
-      stopGroupSync();activeGroupId=id;const requestNumber=groupRequest;
+    async function openGroupSettings(id){
+      const serial=++settingsRequest;
+      showTool('settings');settingsPanel.textContent='Loading group settings.';
       try{
         const detail=await request(path('chat-groups/'+id)),group=detail.group;
-        if(activeGroupId!==id||requestNumber!==groupRequest||!toolsPanel.open)return;
-        groupThread.innerHTML='<h3>'+esc(group.name)+'</h3><div class="group-message-log"></div><form class="group-message-form"><input name="message" required maxlength="2000" placeholder="Message the group"><button type="submit" class="btn">Send</button></form><button type="button" class="btn secondary" data-refresh>Refresh</button>';
-        const log=groupThread.querySelector('.group-message-log');
-        renderGroupMessages(log,detail.items);
-        groupThread.querySelector('form').onsubmit=async e=>{e.preventDefault();const input=e.target.elements.message,submit=e.target.querySelector('[type=submit]'),value=input.value.trim();if(!value||submit.disabled)return;submit.disabled=true;input.value='';try{await post(path('chat-groups/'+id+'/messages'),{content:value});groupRevision='';await syncGroupMessages();chat.refresh();loadGroups()}catch(error){if(!input.value)input.value=value;alert(error.message)}finally{submit.disabled=false}};
-        groupThread.querySelector('[data-refresh]').onclick=()=>{groupRevision='';syncGroupMessages()};
-        groupSyncTimer=setInterval(syncGroupMessages,2500);
+        if(serial!==settingsRequest||!toolsPanel.open||settingsPanel.hidden)return;
+        settingsPanel.innerHTML='<div class="chat-group-info"><div class="chat-group-info-avatar">'+ArounusChat.avatar(group.name)+'</div><h3>'+esc(group.name)+'</h3><p>'+esc(group.member_count)+' members'+(group.module_code?' &middot; '+esc(group.module_code):'')+'</p></div><h4>Members</h4><div class="chat-group-members"></div><div class="chat-group-actions"></div><div class="chat-group-danger"></div>';
+        const members=settingsPanel.querySelector('.chat-group-members'),controls=settingsPanel.querySelector('.chat-group-actions'),danger=settingsPanel.querySelector('.chat-group-danger');
+        for(const m of detail.members||[]){const row=document.createElement('div');row.className='chat-group-member';row.innerHTML=ArounusChat.avatar(m.name)+'<div><strong>'+esc(m.name)+'</strong><small>'+esc(roleName(m.type))+'</small></div>'+(m.is_admin?'<span class="chat-group-admin">Admin</span>':'');members.append(row);}
+        async function changed(){await chat.refresh();await chat.refreshGroup(id);if(serial===settingsRequest&&toolsPanel.open)openGroupSettings(id);}
+        async function removeGroup(){chat.removeGroup(id);savedGroups=savedGroups.filter(g=>String(g.id)!==String(id));if(toolsPanel.open)toolsPanel.close();await chat.refresh();}
+        const patch=payload=>request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        function action(parent,label,handler,isDanger=false){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary'+(isDanger?' chat-group-danger-button':'');btn.textContent=label;btn.onclick=async()=>{btn.disabled=true;try{await handler();}catch(error){alert(error.message||'Could not update the group.');}finally{btn.disabled=false;}};parent.append(btn);}
         if(group.is_admin){
-          const controls=document.createElement('div');controls.className='chat-workspace-tools';
-          for(const [label,action] of [
-            ['Rename',async()=>{const name=prompt('Group name',group.name);if(name?.trim())await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim()})})}],
-            ['Add members',async()=>{const members=await chooseMembers('Add members',group.module_code||'',detail.members||[]);if(members?.length)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({add_members:members})})}],
-            ['Remove member',async()=>{const people=detail.members.filter(m=>!m.is_admin&&m.type!=='admin');if(!people.length)return;const index=Number(prompt(people.map((p,i)=>(i+1)+'. '+p.name).join('\n')+'\nEnter a number:'))-1;const member=people[index];if(member)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({remove_members:[{member_type:member.type,member_id:member.id}]})})}],
-            ['Delete group',async()=>{if(confirm('Delete this group and all its messages?')){await request(path('chat-groups/'+id),{method:'DELETE'});groupThread.replaceChildren();return false}}]
-          ]){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=label;btn.onclick=async()=>{try{const result=await action();await chat.refresh();await loadGroups();if(result!==false)await openGroup(id)}catch(error){alert(error.message)}};controls.append(btn)}
-          groupThread.append(controls);
+          action(controls,'Rename group',async()=>{const name=prompt('Group name',group.name);if(name?.trim()&&name.trim()!==group.name){await patch({name:name.trim()});await changed();}});
+          action(controls,'Add members',async()=>{const people=await chooseMembers('Add members',group.module_code||'',detail.members||[]);if(people?.length){await patch({add_members:people});await changed();}});
+          for(const [index,m] of (detail.members||[]).entries())if(!m.is_admin&&m.type!=='admin'){
+            action(members.children[index],'Remove',async()=>{if(confirm('Remove '+m.name+' from '+group.name+'?')){await patch({remove_members:[{member_type:m.type,member_id:m.id}]});await changed();}},true);
+          }
+          action(danger,'Delete group',async()=>{if(confirm('Delete this group and all its messages?')){await request(path('chat-groups/'+id),{method:'DELETE'});await removeGroup();}},true);
         }
-        if(group.is_member){const leave=document.createElement('button');leave.type='button';leave.className='btn secondary';leave.textContent='Leave group';leave.onclick=async()=>{if(!confirm('Leave '+group.name+'? Another member will become admin if needed.'))return;try{await post(path('chat-groups/'+id+'/leave'),{});groupThread.replaceChildren();await chat.refresh();await loadGroups()}catch(error){alert(error.message)}};groupThread.append(leave)}
-      }catch(error){if(requestNumber===groupRequest){stopGroupSync();groupThread.textContent=error.message}}
+        if(group.is_member)action(danger,'Leave group',async()=>{if(confirm('Leave '+group.name+'? Another member will become admin if needed.')){await post(path('chat-groups/'+id+'/leave'),{});await removeGroup();}},true);
+      }catch(error){if(serial===settingsRequest&&toolsPanel.open)settingsPanel.textContent=error.message||'Could not load group settings.';}
     }
     const toolParams=new URLSearchParams(location.search);
     const requestedGroup=toolParams.get('group');
     if(requestedGroup&&/^\d+$/.test(requestedGroup)&&Number(requestedGroup)>0){
-      chat.ready.then(()=>openWorkspaceTool('group',Number(requestedGroup)));
+      chat.ready.then(()=>{openGroup(Number(requestedGroup));if(toolParams.get('settings')==='1')openGroupSettings(Number(requestedGroup));});
     }else if(toolParams.get('groups')==='1'){
       chat.ready.then(()=>openWorkspaceTool('group'));
     }else if(toolParams.get('robot')==='1'){
