@@ -1,7 +1,7 @@
 /* Shared private conversation view. Drafts stay in memory for this view only. */
 (() => {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const roleName = type => ({student:'Learner',lecturer:'Tutor',landlord:'Market contact',admin:'Administrator'}[type] || 'Private conversation');
+  const roleName = type => ({student:'Learner',lecturer:'Tutor',landlord:'Market contact',admin:'Administrator',group:'Group chat'}[type] || 'Private conversation');
 
   const dayFormat = new Intl.DateTimeFormat('en-ZA', {day:'numeric', month:'short'});
   const fullDayFormat = new Intl.DateTimeFormat('en-ZA', {day:'numeric', month:'long', year:'numeric'});
@@ -22,6 +22,10 @@
     video: '<rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3"/>',
     photo: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m3 17 4-4 4 4 4-6 6 7"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
+    pin: '<path d="m16 3 5 5-3 1-3 5v3l-2 2-8-8 2-2h3l5-3 1-3ZM9 15l-5 5"/>',
+    newChat: '<path d="M20 16a2 2 0 0 1-2 2H8l-5 3V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2Z"/><path d="M12 8v6m-3-3h6"/>',
+    group: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M17 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 3 4v2"/>',
+    sparkle: '<path d="M12 2l2.5 6.5L21 11l-6.5 2.5L12 20l-2.5-6.5L3 11l6.5-2.5L12 2Z"/>',
     refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1"/>',
     chat: '<path d="M15 4H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1v4l5-4h3a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Z"/><path d="M20 9v7a2 2 0 0 1-2 2h-3M8 10h5"/>',
     back: '<path d="M19 12H5m6-6-6 6 6 6"/>',
@@ -583,21 +587,28 @@
     host._arounusChat?.destroy();
     let rows=[],contacts=[],selected=null,filter='',unreadOnly=false,busy=false,loading=false,dead=false,timer,signature='',messagesLoaded=false;
     const drafts=new Map(),readPending=new Set(),pending=new Map(); let threads=new Map();
+    let pins=new Set(),pinRevision=0,pinsReady=false;const pinBusy=new Set();
     host.classList.add('arounus-chat');
+    host.classList.toggle('chat-connect',!!config.connect);
 
     host.innerHTML = `
       <aside class="chat-sidebar" aria-label="Conversations">
         <div class="chat-list-heading">
-          <h3>Chats</h3>
+          <h3>${config.connect ? 'Connect' : 'Chats'}</h3>
           <button type="button" class="chat-refresh" aria-label="Refresh conversations" title="Refresh conversations">${icon('refresh')}</button>
         </div>
+        ${config.connect ? `<div class="chat-shortcuts">
+          <button type="button" data-new-chat class="chat-shortcut chat-shortcut-new">${icon('newChat')}<span>New chat</span></button>
+          <button type="button" data-group-chats class="chat-shortcut chat-shortcut-group">${icon('group')}<span>Group chats</span></button>
+        </div>` : ''}
         <label class="chat-search">
           ${icon('search')}
-          <input type="search" placeholder="Search chats" aria-label="Search people or messages">
+          <input type="search" placeholder="${config.connect ? 'Search names or module codes' : 'Search chats'}" aria-label="Search people, module codes or messages">
         </label>
         <div class="chat-filters" aria-label="Filter chats" role="group">
           <button type="button" class="chat-filter" data-chat-filter="all" aria-pressed="true">All chats</button>
           <button type="button" class="chat-filter" data-chat-filter="unread" aria-pressed="false">Unread</button>
+          ${config.openRobot?`<button type="button" class="chat-study-buddy" title="Module robot and live sessions" aria-label="Study buddy: module robot and live sessions">${icon('sparkle')}<span>Study buddy</span></button>`:''}
         </div>
         <div class="chat-contacts"></div>
       </aside>
@@ -615,6 +626,40 @@
     const welcome = pane.innerHTML;
     const search = host.querySelector('input[type=search]');
     const filters = [...host.querySelectorAll('[data-chat-filter]')];
+    let peopleDialog=null;
+    let updatePeopleDialog=()=>{};
+    function openNewChat(){
+      if(peopleDialog?.open)return;
+      const dialog=document.createElement('dialog');
+      dialog.className='chat-people-dialog';
+      dialog.setAttribute('aria-label','New chat');
+      dialog.innerHTML='<div class="chat-dialog-heading"><h2>New chat</h2><button type="button" data-close aria-label="Close new chat">×</button></div><input type="search" placeholder="Search names or module codes" aria-label="Search registered people"><div class="chat-people-results"></div>';
+      document.body.append(dialog);
+      peopleDialog=dialog;
+      const input=dialog.querySelector('input'),results=dialog.querySelector('.chat-people-results');
+      updatePeopleDialog=()=>{
+        const query=input.value.trim().toLocaleLowerCase();
+        const people=contacts.filter(p=>['student','lecturer','admin'].includes(p.type)&&
+          (p.name+' '+roleName(p.type)+' '+(p.module_codes||[]).join(' ')).toLocaleLowerCase().includes(query))
+          .sort((a,b)=>a.name.localeCompare(b.name));
+        results.innerHTML=people.map(p=>`<button type="button" class="chat-person-row" data-person="${esc(p.type+':'+p.id)}">${avatar(p.name,p.image)}<span><strong>${esc(p.name)}</strong><small>${esc(roleName(p.type))}</small></span></button>`).join('')||
+          '<p class="chat-people-empty">'+(messagesLoaded?'No registered people match your search.':'Loading registered people…')+'</p>';
+      };
+      input.addEventListener('input',updatePeopleDialog);
+      results.addEventListener('click',event=>{
+        const person=event.target.closest('[data-person]');
+        if(!person)return;
+        dialog.close();
+        open(person.dataset.person,true);
+      });
+      dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+      dialog.addEventListener('close',()=>{dialog.remove();peopleDialog=null;updatePeopleDialog=()=>{};},{once:true});
+      updatePeopleDialog();dialog.showModal();input.focus();
+      refresh();
+    }
+    host.querySelector('[data-new-chat]')?.addEventListener('click',openNewChat);
+    host.querySelector('[data-group-chats]')?.addEventListener('click',()=>config.openGroups?.());
+    host.querySelector('.chat-study-buddy')?.addEventListener('click',()=>config.openRobot?.());
     list.innerHTML = '<div class="chat-empty" role="status">Loading chats…</div>';
     let expiryTimer;
     const isExpired = row => row.media?.expires_at != null && row.media.expires_at <= Date.now();
@@ -643,7 +688,25 @@
       if (Number.isFinite(next)) expiryTimer = setTimeout(expireRows, Math.max(0, next - Date.now()));
     }
 
-    const keyFor=r=>r.review_only?`review:${[r.sender_type+':'+(r.sender_id??'anonymous-'+r.id),r.recipient_type+':'+r.recipient_id].sort().join('|')}`:`${r.peer_type}:${r.peer_id??('anonymous-'+r.id)}`;
+    const keyFor=r=>r.review_only?`review:${[r.sender_type+':'+(r.sender_id??'anonymous-'+r.id),r.recipient_type+':'+r.recipient_id].sort().join('|')}`:`${r.peer_type}:${r.peer_type==='admin'?0:r.peer_id??('anonymous-'+r.id)}`;
+    const canPin=t=>pinsReady&&!!config.setPin&&!t.review&&(t.type==='admin'||t.id!=null)&&['student','lecturer','landlord','admin','group'].includes(t.type);
+    const pinKey=t=>`${t.type}:${t.type==='admin'?0:t.id}`;
+    function applyPins(values,revision){if(Array.isArray(values)&&revision===pinRevision&&!pinBusy.size){pins=new Set(values.map(p=>`${p.peer_type}:${p.peer_id}`));pinsReady=true;}}
+    function syncHeaderPin(){
+      const t=threads.get(selected),button=pane.querySelector('[data-header-pin]');
+      if(!t||!button)return;
+      const pinned=pins.has(pinKey(t));
+      button.classList.toggle('is-pinned',pinned);
+      button.setAttribute('aria-pressed',String(pinned));
+      button.setAttribute('aria-label',`${pinned?'Unpin':'Pin'} ${t.name}`);
+      button.disabled=pinBusy.has(pinKey(t));
+    }
+    async function togglePin(t){
+      if(!canPin(t))return;const key=pinKey(t);if(pinBusy.has(key))return;pinBusy.add(key);pinRevision++;drawList();
+      try{const pinned=!pins.has(key);await config.setPin(t.type,t.type==='admin'?0:t.id,pinned);if(pinned)pins.add(key);else pins.delete(key);status.textContent='';}
+      catch(error){status.textContent=error.message||'The pin could not be saved.';}
+      finally{pinBusy.delete(key);pinRevision++;if(!dead){drawList();syncHeaderPin();}}
+    }
     function build() {
       rows = rows.filter(row => !isExpired(row));
       media?.syncPlayback(rows);
@@ -652,21 +715,30 @@
       contacts.forEach(c=>threads.set(`${c.type}:${c.id}`,{...c,key:`${c.type}:${c.id}`,messages:[],unread:0}));
       [...rows,...pending.values()].sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))||a.id-b.id).forEach(r=>{
         const key=keyFor(r);let t=threads.get(key);
-        if(!t){t={key,type:r.peer_type,id:r.peer_id,name:r.peer_name||'Arounus contact',image:r.peer_image_url,messages:[],unread:0,review:r.review_only};threads.set(key,t)}
+        if(!t){t={key,type:r.peer_type,id:r.peer_type==='admin'?0:r.peer_id,name:r.peer_name||'Arounus contact',image:r.peer_image_url,messages:[],unread:0,review:r.review_only};threads.set(key,t)}
         t.messages.push(r);t.unread+=r.unread_count??(r.unread?1:0);t.latest=r;
         if(r.peer_image_url)t.image=r.peer_image_url;
       });
       drawList();
+      if(peopleDialog?.open)updatePeopleDialog();
     }
 
     function drawList() {
       const focusedKey = document.activeElement?.dataset.chatKey;
+      const focusedPin = document.activeElement?.dataset.pinKey;
       const all = [...threads.values()].sort((a,b) =>
-        String(b.latest?.created_at || '').localeCompare(String(a.latest?.created_at || '')) || a.name.localeCompare(b.name));
+        Number(canPin(b)&&pins.has(pinKey(b)))-Number(canPin(a)&&pins.has(pinKey(a))) ||
+        (Date.parse(b.latest?.created_at||'')||0)-(Date.parse(a.latest?.created_at||'')||0) || a.name.localeCompare(b.name));
       const matches = all.filter(t => (!unreadOnly || t.unread) &&
-        (t.name + ' ' + (t.module_codes || []).join(' ') + ' ' + t.messages.map(m => m.content).join(' ')).toLocaleLowerCase().includes(filter));
+        (t.name + ' ' + roleName(t.type) + ' ' + (t.module_codes || []).join(' ') + ' ' + (t.latest?.content||'') + ' ' + t.messages.map(m => m.content).join(' ')).toLocaleLowerCase().includes(filter));
       if (matches.length) {
-        list.innerHTML = matches.map(t => `
+        let section='';
+        list.innerHTML = matches.map(t => {
+          const nextSection=canPin(t)&&pins.has(pinKey(t))?'Pinned':t.latest?.created_at?'Recent':'People and groups';
+          const label=config.connect&&nextSection!==section?`<div class="chat-section-title">${nextSection}</div>`:'';
+          section=nextSection;
+          return label+`
+          <div class="chat-contact-line">
           <button type="button" class="chat-contact ${t.key === selected ? 'is-selected' : ''}"
             data-chat-key="${esc(t.key)}" aria-pressed="${t.key === selected}">
             ${avatar(t.name, t.image)}
@@ -676,22 +748,26 @@
                 ${t.latest ? `<time datetime="${esc(t.latest.created_at)}">${esc(dayLabel(t.latest.created_at, true))}</time>` : ''}
               </span>
               <span class="chat-contact-bottom">
-                <span>${esc(t.latest ? (t.latest.is_outgoing ? 'You: ' : '') + t.latest.content : 'Start a conversation')}</span>
+                <span>${esc(t.latest?.content ? (t.latest.is_outgoing ? 'You: ' : '') + t.latest.content : t.type==='group' ? `${t.member_count||0} members` : roleName(t.type))}</span>
                 ${t.unread ? `<span class="chat-unread" aria-label="${t.unread} unread messages">${t.unread}</span>` : ''}
               </span>
             </span>
-          </button>`).join('');
+          </button>${canPin(t)?`<button class="chat-pin ${pins.has(pinKey(t))?'is-pinned':''}" type="button" data-pin-key="${esc(t.key)}" aria-pressed="${pins.has(pinKey(t))}" aria-label="${pins.has(pinKey(t))?'Unpin':'Pin'} ${esc(t.name)}" title="${pins.has(pinKey(t))?'Unpin chat':'Pin chat'}" ${pinBusy.has(pinKey(t))?'disabled':''}>${icon('pin')}</button>`:''}</div>`;
+        }).join('');
       } else if (!messagesLoaded) {
         list.innerHTML = '<div class="chat-empty" role="status">Loading chats…</div>';
       } else {
-        const [title, help] = filter ? ['No matching chats', 'Try another name or word.'] :
+        const [title, help] = filter ? ['No matching chats', 'Try another name or module code.'] :
           unreadOnly ? ['You’re all caught up', 'New unread chats will appear here.'] :
-          ['No conversations yet', 'Messages will appear here when someone gets in touch.'];
+          config.connect ? ['No registered people found', 'Refresh to try again.'] : ['No conversations yet', 'Messages will appear here when someone gets in touch.'];
         list.innerHTML = `<div class="chat-empty"><strong>${title}</strong><p>${help}</p></div>`;
       }
       if (focusedKey) {
         const contact = [...list.querySelectorAll('[data-chat-key]')].find(button => button.dataset.chatKey === focusedKey);
         (contact || filters.find(button => button.getAttribute('aria-pressed') === 'true'))?.focus({preventScroll:true});
+      } else if (focusedPin) {
+        const pin = [...list.querySelectorAll('[data-pin-key]')].find(button => button.dataset.pinKey === focusedPin);
+        pin?.focus({preventScroll:true});
       }
     }
     function remember() { const text=pane.querySelector('textarea'); if(text&&selected)drafts.set(selected,{text:text.value,anonymous:!!pane.querySelector('[name=anonymous]')?.checked}); }
@@ -762,6 +838,7 @@
         pane.innerHTML = welcome;
         return;
       }
+      if(t.type==='group'&&config.openGroup){remember();selected=null;host.classList.remove('chat-is-open');pane.innerHTML=welcome;drawList();config.openGroup(t.id);return;}
       if (selected !== key) remember();
       selected = key;
       host.classList.add('chat-is-open');
@@ -771,7 +848,7 @@
           <button class="chat-back" type="button" aria-label="Back to conversations">${icon('back')}</button>
           ${avatar(t.name, t.image)}
           <div><h3 tabindex="-1">${esc(t.name)}</h3><p>${esc(t.review ? 'Conversation review' : [roleName(t.type), ...(t.module_codes || [])].join(' · '))}</p></div>
-          ${t.review ? '' : `<span class="chat-private" aria-label="Private conversation">${icon('lock')}<span>Private</span></span>`}
+          ${t.review ? '' : `<span class="chat-private" aria-label="Private conversation">${icon('lock')}<span>Private</span></span>`}${canPin(t)?`<button type="button" class="chat-pin ${pins.has(pinKey(t))?'is-pinned':''}" data-header-pin aria-pressed="${pins.has(pinKey(t))}" aria-label="${pins.has(pinKey(t))?'Unpin':'Pin'} ${esc(t.name)}">${icon('pin')}</button>`:''}
         </header>
         <div class="chat-log" role="log" aria-label="Conversation with ${esc(t.name)}" tabindex="0">${renderTimeline(t)}</div>
         ${renderComposer(t, drafts.get(key) || {})}`;
@@ -781,6 +858,7 @@
         (list.querySelector('[aria-pressed=true]') || filters.find(button => button.getAttribute('aria-pressed') === 'true'))?.focus();
       });
       pane.querySelector('form')?.addEventListener('submit', send);
+      pane.querySelector('[data-header-pin]')?.addEventListener('click',()=>togglePin(t));
       pane.querySelectorAll('[data-compose-media]').forEach(button => button.onclick = () => {
         media.compose(t, button.dataset.composeMedia, !!pane.querySelector('[name=anonymous]')?.checked);
       });
@@ -821,13 +899,16 @@
     }
     async function refresh() {
       if(loading||dead)return;loading=true;const button=host.querySelector('.chat-refresh');button.disabled=true;
-      try {const showPreview=preview=>{if(dead||messagesLoaded)return;rows=preview.rows||[];if(preview.contacts)contacts=preview.contacts;build()};showPreview.initial=!messagesLoaded;const result=await config.load(showPreview);if(dead)return;remember();rows=result.rows||[];if(result.contacts)contacts=result.contacts;messagesLoaded=true;const next=JSON.stringify(result);const changed=signature!==next;signature=next;build();if(selected&&(changed||pane.querySelector('[role="status"]'))&&!busy&&host.classList.contains('chat-is-open')){const log=pane.querySelector('.chat-log'),scroll=log?.scrollTop||0,nearEnd=!log||log.scrollHeight-log.scrollTop-log.clientHeight<60;const text=pane.querySelector('textarea'),active=document.activeElement===text,start=text?.selectionStart,end=text?.selectionEnd;open(selected);if(!nearEnd&&pane.querySelector('.chat-log'))pane.querySelector('.chat-log').scrollTop=scroll;if(active){const nextText=pane.querySelector('textarea');nextText?.focus();nextText?.setSelectionRange(start,end)}}status.textContent='';}
+      const revision=pinRevision;
+      try {const showPreview=preview=>{if(dead||messagesLoaded)return;rows=preview.rows||[];if(preview.contacts)contacts=preview.contacts;applyPins(preview.pins,revision);build()};showPreview.initial=!messagesLoaded;const result=await config.load(showPreview);if(dead)return;remember();rows=result.rows||[];if(result.contacts)contacts=result.contacts;applyPins(result.pins,revision);messagesLoaded=true;const next=JSON.stringify(result);const changed=signature!==next;signature=next;build();if(selected&&(changed||pane.querySelector('[role="status"]'))&&!busy&&host.classList.contains('chat-is-open')){const log=pane.querySelector('.chat-log'),scroll=log?.scrollTop||0,nearEnd=!log||log.scrollHeight-log.scrollTop-log.clientHeight<60;const text=pane.querySelector('textarea'),active=document.activeElement===text,start=text?.selectionStart,end=text?.selectionEnd;open(selected);if(!nearEnd&&pane.querySelector('.chat-log'))pane.querySelector('.chat-log').scrollTop=scroll;if(active){const nextText=pane.querySelector('textarea');nextText?.focus();nextText?.setSelectionRange(start,end)}}status.textContent='';}
       catch(error){status.textContent=error.message||'Chats could not load. Try refreshing.';if(!messagesLoaded){const log=pane.querySelector('.chat-log');if(log)log.innerHTML='<div class="chat-empty" role="alert">Messages could not load. Try refreshing.</div>';if(!threads.size)list.innerHTML='<div class="chat-empty" role="alert">Chats could not load. Try refreshing.</div>'}}
       finally{loading=false;if(!dead)button.disabled=false}
     }
     host.addEventListener('error',event=>{if(event.target.matches?.('.chat-avatar img'))event.target.remove()},true);
     search.addEventListener('input', () => { filter = search.value.trim().toLocaleLowerCase(); drawList(); });
     list.addEventListener('click', event => {
+      const pin = event.target.closest('[data-pin-key]');
+      if(pin){const thread=threads.get(pin.dataset.pinKey);if(thread)togglePin(thread);return;}
       const contact = event.target.closest('[data-chat-key]');
       if (contact) open(contact.dataset.chatKey, true);
     });
@@ -837,8 +918,19 @@
       drawList();
     }));
     host.querySelector('.chat-refresh').addEventListener('click',refresh);
+    function openNotificationTarget(messageId, peerType, peerId){
+      let thread;
+      if(messageId) {
+        thread=[...threads.values()].find(t=>!t.review&&t.messages.some(m=>String(m.id)===String(messageId)));
+      } else if(['student','lecturer','admin','landlord'].includes(peerType)&&/^\d+$/.test(String(peerId))){
+        thread=threads.get(peerType+':'+Number(peerId));
+      }
+      if(thread){open(thread.key,true);return true;}
+      status.textContent='This conversation or message is no longer available on your account.';
+      return false;
+    }
     timer=setInterval(()=>{if(!host.isConnected){api.destroy();return}if(!document.hidden&&!host.closest('[hidden],.hidden')&&(!host.closest('dialog')||host.closest('dialog').open)&&host.getClientRects().length)refresh()},20000);
-    const api={refresh,open:(type,id,name,image,module_codes)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image,module_codes:module_codes||[]});build()}open(key,true)},destroy:()=>{dead=true;clearInterval(timer);clearTimeout(expiryTimer);media?.destroy();drafts.clear()},get count(){return rows.length}};
+    const api={refresh,openNotificationTarget,open:(type,id,name,image,module_codes)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image,module_codes:module_codes||[]});build()}open(key,true)},isPinned:(type,id)=>pins.has(`${type}:${id}`),togglePin:(type,id)=>togglePin({type,id,key:`${type}:${id}`}),destroy:()=>{dead=true;clearInterval(timer);clearTimeout(expiryTimer);media?.destroy();peopleDialog?.remove();drafts.clear()},get count(){return rows.length}};
     host._arounusChat=api;api.ready=refresh();return api;
   }
   window.ArounusChat={mount,avatar,mediaApi};
@@ -861,49 +953,67 @@ window.ArounusChat.installWorkspace = role => {
     if(role==='admin'&&!card){const wrap=document.getElementById('appWrap');if(!wrap||wrap.classList.contains('hidden'))return;card=document.createElement('section');card.id='adminMessagingCenter';card.className='card admin-panel';card.dataset.adminArea='people';card.hidden=location.hash!=='#people';wrap.appendChild(card)}
     if(card.dataset.chatInstalled)return;card.dataset.chatInstalled='true';
     const heading = card.classList.contains('messages-card') ? '' :
-      '<div class="chat-workspace-heading"><h2>Conversations</h2></div>';
+      '<div class="chat-workspace-heading"><h2>Chats</h2></div>';
     card.innerHTML = heading + '<div id="' + (role === 'student' ? 'studentMessagesList' : 'workspaceChats') + '"></div>';
-    let people=[];
+    let people=[], savedGroups=[];
     const chat=ArounusChat.mount(card.querySelector(role==='student'?'#studentMessagesList':'#workspaceChats'),{
+      connect:true,
       anonymous:role==='student',
       media:ArounusChat.mediaApi(request, '/'+role+'/messages'),
       load:async showPreview=>{
-        if(showPreview.initial)showPreview({rows:await request('/'+role+'/messages?summary=true')});
-        const rows=await request('/'+role+'/messages');
-        people=await request(role==='admin'?'/admin/chat-people':'/'+role+'/message-people').catch(()=>[]);
+        const [directory,groups,pinData,summary]=await Promise.all([
+          request(role==='admin'?'/admin/chat-people':'/'+role+'/message-people').catch(()=>null),
+          request('/'+role+'/chat-groups').catch(()=>null),
+          request('/'+role+'/chat-pins').catch(()=>null),
+          showPreview.initial?request('/'+role+'/messages?summary=true').catch(()=>[]):Promise.resolve([])
+        ]);
+        if(Array.isArray(directory))people=directory;
         const contacts=people.map(p=>({type:p.type,id:p.id,name:p.full_name,image:p.profile_image_url,module_codes:p.module_codes||[]}));
-        if(role==='student')contacts.unshift({type:'admin',id:0,name:'Arounus Admin'});
+        if(role!=='admin')contacts.unshift({type:'admin',id:0,name:'Arounus Admin'});
+        if(Array.isArray(groups?.items))savedGroups=groups.items;
+        for(const group of savedGroups)contacts.push({type:'group',id:group.id,name:group.name,member_count:group.member_count,module_codes:group.module_code?[group.module_code]:[],latest:group.latest_created_at?{created_at:group.latest_created_at,content:group.latest_message}:undefined});
+        if(showPreview.initial)showPreview({rows:summary,contacts,pins:pinData?.items});
+        const rows=await request('/'+role+'/messages');
         if(role==='lecturer')fillModules().catch(()=>{});
-        return {rows,contacts};
+        return {rows,contacts,pins:pinData?.items};
       },
+      setPin:(peer_type,peer_id,pinned)=>request('/'+role+'/chat-pins',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({peer_type,peer_id,pinned})}),
+      openGroup:id=>openWorkspaceTool('group',id),
+      openGroups:()=>openWorkspaceTool('group'),
+      openRobot:()=>openWorkspaceTool('robot'),
       canReply:t=>role==='admin'||['student','lecturer','landlord','admin'].includes(t.type),
       send:(t,content,is_anonymous)=>post('/'+role+'/messages',{recipient_type:t.type,recipient_id:t.id||0,content,is_anonymous}),
       read:(t,rows)=>post('/'+role+'/messages/read',{message_ids:rows.map(m=>m.id)}),
       onRead:()=>{document.dispatchEvent(new Event('arounus-messages-read'))}
     });
 
-    const toolsPanel=document.createElement('div');
-    toolsPanel.className='chat-workspace-tools';
-    toolsPanel.innerHTML='<details class="chat-tool"><summary>Find people</summary><form class="chat-person-search"><input name="query" type="search" placeholder="Search registered names" required minlength="2"><button class="btn" type="submit">Search</button></form><div class="chat-person-results"></div></details><details class="chat-tool"><summary>Group chats</summary><button type="button" class="btn secondary" data-create-group>Create group</button><div data-group-list></div><div data-group-thread></div></details><details class="chat-tool module-assistant"><summary>Arounus module robot</summary><form><label>Module<select name="module_code"><option value="">Search all my modules</option></select></label><label>Question<textarea name="question" rows="2" maxlength="2000" placeholder="Ask about tasks, quizzes or live sessions" required></textarea></label><button class="btn" type="submit">Ask Arounus</button></form><div class="module-assistant-followups"><button type="button" data-quick="Show available tasks and quizzes" class="btn secondary">Available tasks and quizzes</button><button type="button" data-quick="Are there any active live sessions?" class="btn secondary">Live sessions</button></div><div class="module-assistant-answer" aria-live="polite"></div></details>';
-    card.insertBefore(toolsPanel,card.querySelector('#studentMessagesList,#workspaceChats'));
+    const toolsPanel=document.createElement('dialog');
+    toolsPanel.className='chat-tool-dialog';
+    toolsPanel.setAttribute('aria-label','Chat tools');
+    toolsPanel.innerHTML='<div class="chat-dialog-heading"><h2 data-tool-title>Group chats</h2><button type="button" data-close aria-label="Close chat tools">×</button></div><section class="chat-tool" data-group-panel><button type="button" class="btn secondary" data-create-group>Create group</button><div data-group-list></div><div data-group-thread></div></section><section class="chat-tool module-assistant" data-robot-panel hidden><form><label>Module<select name="module_code"><option value="">Search all my modules</option></select></label><label>Question<textarea name="question" rows="2" maxlength="2000" placeholder="Ask about tasks, quizzes or live sessions" required></textarea></label><button class="btn" type="submit">Ask Arounus</button></form><div class="module-assistant-followups"><button type="button" data-quick="Show available tasks and quizzes" class="btn secondary">Available tasks and quizzes</button><button type="button" data-quick="Are there any active live sessions?" class="btn secondary">Live sessions</button></div><div class="module-assistant-answer" aria-live="polite"></div></section>';
+    card.appendChild(toolsPanel);
+    toolsPanel.querySelector('[data-close]').onclick=()=>toolsPanel.close();
     const path=tail=>'/'+role+'/'+tail;
     const searchPeople=q=>request(role==='admin'?'/admin/chat-people?q='+encodeURIComponent(q):path('message-people?q='+encodeURIComponent(q)));
-    const searchForm=toolsPanel.querySelector('.chat-person-search'), peopleResults=toolsPanel.querySelector('.chat-person-results');
-    searchForm.elements.query.placeholder='Search a name or module code';
-    searchForm.addEventListener('submit',async e=>{
-      e.preventDefault();peopleResults.textContent='Searching…';
-      try{
-        const people=await searchPeople(searchForm.elements.query.value.trim());
-        peopleResults.replaceChildren();
-        for(const person of people){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=person.full_name+' · '+roleName(person.type);btn.onclick=()=>chat.open(person.type,person.id,person.full_name,person.profile_image_url,person.module_codes||[]);peopleResults.append(btn)}
-        if(!people.length)peopleResults.textContent='No active accounts matched.';
-      }catch(error){peopleResults.textContent=error.message}
-    });
     const groupList=toolsPanel.querySelector('[data-group-list]'), groupThread=toolsPanel.querySelector('[data-group-thread]');
+    function openWorkspaceTool(kind,id){
+      const group=kind==='group';
+      toolsPanel.querySelector('[data-group-panel]').hidden=!group;
+      toolsPanel.querySelector('[data-robot-panel]').hidden=group;
+      const title=group?'Group chats':'Study buddy';
+      toolsPanel.querySelector('[data-tool-title]').textContent=title;
+      toolsPanel.setAttribute('aria-label',title);
+      if(!toolsPanel.open)toolsPanel.showModal();
+      if(group){
+        groupThread.replaceChildren();
+        loadGroups();
+        if(id)openGroup(id);
+      }
+    }
     async function loadGroups(){
       try{
         const data=await request(path('chat-groups'));groupList.replaceChildren();
-        for(const group of data.items||[]){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=group.name+' · '+group.member_count+' members';btn.onclick=()=>openGroup(group.id);groupList.append(btn)}
+        for(const group of (data.items||[]).sort((a,b)=>Number(chat.isPinned('group',b.id))-Number(chat.isPinned('group',a.id))||(Date.parse(b.latest_created_at)||0)-(Date.parse(a.latest_created_at)||0)||a.name.localeCompare(b.name))){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=group.name+' · '+group.member_count+' members';btn.onclick=()=>openGroup(group.id);groupList.append(btn)}
         if(!data.items?.length)groupList.textContent='No groups yet.';
       }catch(error){groupList.textContent=error.message}
     }
@@ -932,7 +1042,7 @@ window.ArounusChat.installWorkspace = role => {
     toolsPanel.querySelector('[data-create-group]').onclick=async()=>{
       const name=prompt('Group name');if(!name?.trim())return;
       try{const module=prompt('Module code (optional; leave blank for a general group)');if(module===null)return;const module_code=module.trim().toUpperCase();const members=await chooseMembers('Invite members',module_code);if(members===null)return;
-        const group=await post(path('chat-groups'),{name:name.trim(),module_code,members});await loadGroups();await openGroup(group.id);
+        const group=await post(path('chat-groups'),{name:name.trim(),module_code,members});await chat.refresh();await loadGroups();await openGroup(group.id);
       }catch(error){alert(error.message)}
     };
     async function openGroup(id){
@@ -941,7 +1051,7 @@ window.ArounusChat.installWorkspace = role => {
         groupThread.innerHTML='<h3>'+esc(group.name)+'</h3><div class="group-message-log"></div><form class="group-message-form"><input name="message" required maxlength="2000" placeholder="Message the group"><button type="submit" class="btn">Send</button></form><button type="button" class="btn secondary" data-refresh>Refresh</button>';
         const log=groupThread.querySelector('.group-message-log');
         for(const row of detail.items||[]){const item=document.createElement('div');item.className='group-message';item.textContent=row.sender_name+': '+row.content;log.append(item)}
-        groupThread.querySelector('form').onsubmit=async e=>{e.preventDefault();const value=e.target.elements.message.value.trim();if(value){await post(path('chat-groups/'+id+'/messages'),{content:value});await openGroup(id)}};
+        groupThread.querySelector('form').onsubmit=async e=>{e.preventDefault();const value=e.target.elements.message.value.trim();if(value){await post(path('chat-groups/'+id+'/messages'),{content:value});await chat.refresh();await loadGroups();await openGroup(id)}};
         groupThread.querySelector('[data-refresh]').onclick=()=>openGroup(id);
         if(group.is_admin){
           const controls=document.createElement('div');controls.className='chat-workspace-tools';
@@ -950,13 +1060,23 @@ window.ArounusChat.installWorkspace = role => {
             ['Add members',async()=>{const members=await chooseMembers('Add members',group.module_code||'',detail.members||[]);if(members?.length)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({add_members:members})})}],
             ['Remove member',async()=>{const people=detail.members.filter(m=>!m.is_admin&&m.type!=='admin');if(!people.length)return;const index=Number(prompt(people.map((p,i)=>(i+1)+'. '+p.name).join('\n')+'\nEnter a number:'))-1;const member=people[index];if(member)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({remove_members:[{member_type:member.type,member_id:member.id}]})})}],
             ['Delete group',async()=>{if(confirm('Delete this group and all its messages?')){await request(path('chat-groups/'+id),{method:'DELETE'});groupThread.replaceChildren();return false}}]
-          ]){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=label;btn.onclick=async()=>{try{const result=await action();await loadGroups();if(result!==false)await openGroup(id)}catch(error){alert(error.message)}};controls.append(btn)}
+          ]){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=label;btn.onclick=async()=>{try{const result=await action();await chat.refresh();await loadGroups();if(result!==false)await openGroup(id)}catch(error){alert(error.message)}};controls.append(btn)}
           groupThread.append(controls);
         }
-        if(group.is_member){const leave=document.createElement('button');leave.type='button';leave.className='btn secondary';leave.textContent='Leave group';leave.onclick=async()=>{if(!confirm('Leave '+group.name+'? Another member will become admin if needed.'))return;try{await post(path('chat-groups/'+id+'/leave'),{});groupThread.replaceChildren();await loadGroups()}catch(error){alert(error.message)}};groupThread.append(leave)}
+        if(group.is_member){const leave=document.createElement('button');leave.type='button';leave.className='btn secondary';leave.textContent='Leave group';leave.onclick=async()=>{if(!confirm('Leave '+group.name+'? Another member will become admin if needed.'))return;try{await post(path('chat-groups/'+id+'/leave'),{});groupThread.replaceChildren();await chat.refresh();await loadGroups()}catch(error){alert(error.message)}};groupThread.append(leave)}
       }catch(error){groupThread.textContent=error.message}
     }
-    toolsPanel.querySelectorAll('details')[1].addEventListener('toggle',e=>{if(e.target.open)loadGroups()});
+    const toolParams=new URLSearchParams(location.search);
+    const requestedGroup=toolParams.get('group');
+    if(requestedGroup&&/^\d+$/.test(requestedGroup)&&Number(requestedGroup)>0){
+      chat.ready.then(()=>openWorkspaceTool('group',Number(requestedGroup)));
+    }else if(toolParams.get('groups')==='1'){
+      chat.ready.then(()=>openWorkspaceTool('group'));
+    }else if(toolParams.get('robot')==='1'){
+      chat.ready.then(()=>openWorkspaceTool('robot'));
+    }else if(toolParams.has('message')||toolParams.has('peer_type')){
+      chat.ready.then(()=>chat.openNotificationTarget(toolParams.get('message'),toolParams.get('peer_type'),toolParams.get('peer_id')));
+    }
     const assistant=toolsPanel.querySelector('.module-assistant'),form=assistant.querySelector('form'),answer=assistant.querySelector('.module-assistant-answer'),select=form.elements.module_code;
     request(path('module-assistant/modules')).then(items=>{for(const item of items){const option=document.createElement('option');option.value=item.module_code;option.textContent=item.module_name||item.module_code;select.append(option)}}).catch(()=>{});
     async function ask(question){

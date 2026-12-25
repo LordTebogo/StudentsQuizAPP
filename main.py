@@ -54,7 +54,7 @@ from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from itertools import permutations
 from typing import List, Optional
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit, urlencode
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -108,6 +108,7 @@ from models import (
     ChatGroup,
     ChatGroupMember,
     ChatGroupMessage,
+    ChatPin,
     DirectMessage,
     DirectMessageBlock,
     Lesson,
@@ -129,7 +130,7 @@ from models import (
     Student,
     PremiumPayment,
     SupportPayment,
-    PushSubscription, MarketPushSubscription, AndroidPushToken,
+    PushSubscription, MarketPushSubscription, AndroidPushToken, LecturerPushSubscription, LecturerAndroidPushToken,
     StudentModule,
     Landlord, Accommodation, AccommodationComment, RoomListingEmail, MarketAgentContactClick, MarketAdvert, MarketListingView, MarketListingRating, MediaFinanceEntry, MediaUploadEvent, Vacancy,
     PasswordResetCode,
@@ -874,6 +875,12 @@ class ProviderBroadcastMessage(BaseModel):
 class MessageBlockRequest(BaseModel):
     target_type: str
     target_id: int
+
+
+class ChatPinRequest(BaseModel):
+    peer_type: str = Field(min_length=1, max_length=16)
+    peer_id: int = Field(ge=0)
+    pinned: bool
 
 
 class ChatGroupPerson(BaseModel):
@@ -2763,19 +2770,7 @@ async def upload_quiz(
         ))
 
     db.commit()
-    assigned_students = db.query(Student.id).join(StudentModule).filter(
-        Student.approved.is_(True),
-        Student.active.is_(True),
-        StudentModule.module_code == module_code,
-    ).all()
-    _notify_students_by_push(
-        db,
-        [student_id for (student_id,) in assigned_students],
-        "New quiz available",
-        f"A new {_module_name(module_code)} quiz is ready: {_public_module_title(title, module_code)}",
-        "/students",
-        f"quiz-{quiz.id}",
-    )
+    _notify_quiz_published(db, quiz)
     return {
         "quiz_id": quiz.id,
         "title": title,
@@ -2798,8 +2793,11 @@ def lecturer_change_quiz_availability(quiz_id: int, payload: QuizAvailabilityCha
                                       lecturer: Lecturer = Depends(require_lecturer_account),
                                       db: Session = Depends(get_db)):
     quiz = _require_owned_quiz(db, quiz_id, lecturer)
+    newly_available = payload.is_active and not quiz.is_active
     quiz.is_active = payload.is_active
     db.commit()
+    if newly_available:
+        _notify_quiz_published(db, quiz)
     return {"id": quiz.id, "is_active": bool(quiz.is_active)}
 
 
@@ -5014,6 +5012,7 @@ def admin_create_quiz(payload: AdminQuizInput, _pin_ok: bool = Depends(require_l
     db.flush()
     _add_quiz_questions(db, quiz.id, payload.questions)
     db.commit()
+    _notify_quiz_published(db, quiz)
     return {"id": quiz.id, "title": quiz.title}
 
 
@@ -5536,20 +5535,28 @@ def _firebase_app():
             return None
 
 
-def _deliver_android_push(db: Session, student_ids: List[int], title: str, body: str, url: str, tag: str):
+def _deliver_android_push(db: Session, student_ids: List[int], title: str, body: str, url: str, tag: str, *, lecturer_ids: List[int] = ()):
     app_instance = _firebase_app()
-    if not app_instance or not student_ids:
+    if not app_instance or not (student_ids or lecturer_ids):
         return
-    registrations = db.query(AndroidPushToken).filter(AndroidPushToken.student_id.in_(set(student_ids))).all()
+    registrations = db.query(AndroidPushToken).filter(AndroidPushToken.student_id.in_(set(student_ids))).all() if student_ids else []
+    if lecturer_ids:
+        registrations += db.query(LecturerAndroidPushToken).filter(LecturerAndroidPushToken.lecturer_id.in_(set(lecturer_ids))).all()
     logger = logging.getLogger("uvicorn.error")
     logger.info("Android push target devices: %d", len(registrations))
-    removed = False
+    removed, seen = False, set()
     for registration in registrations:
+        if registration.token in seen:
+            continue
+        seen.add(registration.token)
         try:
             firebase_messaging.send(firebase_messaging.Message(
                 token=registration.token,
                 notification=firebase_messaging.Notification(title=title[:90], body=body[:180]),
                 data={"url": url, "tag": tag[:80]},
+                android=firebase_messaging.AndroidConfig(
+                    priority="high", notification=firebase_messaging.AndroidNotification(
+                        channel_id="student_updates", tag=tag[:80], icon="ic_notification")),
             ), app=app_instance)
             logger.info("Android push accepted by Firebase")
         except firebase_messaging.UnregisteredError:
@@ -5597,17 +5604,75 @@ def _notify_students_by_push(db: Session, student_ids: List[int], title: str, bo
     _deliver_android_push(db, student_ids, title, body, url, tag)
 
 
+def _notify_lecturers_by_push(db: Session, lecturer_ids: List[int], title: str, body: str, url: str, tag: str):
+    if not lecturer_ids:
+        return
+    if _push_enabled():
+        subscriptions = db.query(LecturerPushSubscription).filter(LecturerPushSubscription.lecturer_id.in_(set(lecturer_ids))).all()
+        _deliver_push(db, subscriptions, title, body, url, tag)
+    _deliver_android_push(db, [], title, body, url, tag, lecturer_ids=lecturer_ids)
+
+
+def _learning_message_url(role: str, message: DirectMessage) -> str:
+    path = "/students/messages" if role == "student" else "/lecturers/messages"
+    params = {"message": message.id}
+    if not message.is_anonymous:
+        params.update(peer_type=message.sender_type, peer_id=message.sender_id or 0)
+    return path + "?" + urlencode(params)
+
+
+def _notify_quiz_published(db: Session, quiz: Quiz):
+    if not quiz.is_active:
+        return
+    query = db.query(Student.id).filter(Student.approved.is_(True), Student.active.is_(True))
+    if quiz.module_code != AROUNUS_MODULE_CODE:
+        query = query.join(StudentModule).filter(StudentModule.module_code == quiz.module_code)
+    ids = [student_id for (student_id,) in query.distinct().all()]
+    _notify_students_by_push(db, ids, "New quiz available",
+        f"A new {_module_name(quiz.module_code)} quiz is ready: {_public_module_title(quiz.title, quiz.module_code)}",
+        "/students?" + urlencode({"module": quiz.module_code, "quiz": quiz.id}), f"quiz-{quiz.id}")
+
+
+def _notify_live_started(room_code: str, session_id: str):
+    """Run outside the WebSocket event loop, with its own database session."""
+    db = SessionLocal()
+    try:
+        classroom = _live_classroom(db, room_code)
+        if not classroom:
+            return
+        query = db.query(Student.id).filter(Student.approved.is_(True), Student.active.is_(True))
+        if classroom.module_code != AROUNUS_MODULE_CODE:
+            query = query.join(StudentModule).filter(StudentModule.module_code == classroom.module_code)
+        ids = [student_id for (student_id,) in query.distinct().all()]
+        tutor = _message_person(db, "lecturer", classroom.lecturer_id)
+        _notify_students_by_push(db, ids, "Live session is starting",
+            f"{tutor} is live for {_module_name(classroom.module_code)}. Tap to join.",
+            "/live?" + urlencode({"room": classroom.room_code, "module": classroom.module_code, "tutor": classroom.lecturer_id}),
+            f"live-{session_id}")
+    except Exception:
+        logging.getLogger("uvicorn.error").exception("Live session notification failed")
+    finally:
+        db.close()
+
+
 def _notify_market_message_by_push(db: Session, recipient_type: str, recipient_id: int, message_id: int):
     aliases = _market_message_aliases(db, recipient_type, recipient_id)
     provider_ids = [person_id for kind, person_id in aliases if kind == "landlord"]
     student_ids = [person_id for kind, person_id in aliases if kind == "student"]
+    lecturer_ids = [person_id for kind, person_id in aliases if kind == "lecturer"]
     title, body, url, tag = "New Arounus message", "You have a new marketplace message. Open Arounus to read it.", "/?messages=1", f"message-{message_id}"
+    if recipient_type in {"student", "lecturer"}:
+        message = db.get(DirectMessage, message_id)
+        if message is not None:
+            url = _learning_message_url(recipient_type, message)
     if _push_enabled():
         subscriptions = db.query(MarketPushSubscription).join(Landlord).filter(MarketPushSubscription.landlord_id.in_(provider_ids), Landlord.active.is_(True)).all() if provider_ids else []
         if student_ids:
             subscriptions += db.query(PushSubscription).filter(PushSubscription.student_id.in_(student_ids)).all()
+        if lecturer_ids:
+            subscriptions += db.query(LecturerPushSubscription).filter(LecturerPushSubscription.lecturer_id.in_(lecturer_ids)).all()
         _deliver_push(db, subscriptions, title, body, url, tag)
-    _deliver_android_push(db, student_ids, title, body, url, tag)
+    _deliver_android_push(db, student_ids, title, body, url, tag, lecturer_ids=lecturer_ids)
 
 
 def _push_subscription_data(payload: PushSubscriptionCreate):
@@ -5653,14 +5718,14 @@ def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[in
     db.add(message); db.commit(); db.refresh(message)
     if sender_type == "landlord" or recipient_type == "landlord":
         _notify_market_message_by_push(db, recipient_type, recipient_id, message.id)
-    elif recipient_type == "student":
-        _notify_students_by_push(
-            db,
-            [recipient.id],
+    elif recipient_type in {"student", "lecturer"}:
+        notify_recipient = _notify_students_by_push if recipient_type == "student" else _notify_lecturers_by_push
+        notify_recipient(
+            db, [recipient_id],
             "New Arounus message",
             ("You have a new anonymous message." if message.is_anonymous
              else f"You have a new message from {_message_person(db, sender_type, sender_id)}."),
-            "/students",
+            _learning_message_url(recipient_type, message),
             f"message-{message.id}",
         )
     return _message_dict(db, message, sender_type, sender_id)
@@ -5706,7 +5771,8 @@ def _conversation_summaries(messages: List[dict]) -> List[dict]:
 @app.get("/notifications/config")
 def notification_config():
     """Public VAPID key for browsers; the private key never leaves the server."""
-    return {"enabled": _push_enabled(), "public_key": VAPID_PUBLIC_KEY if _push_enabled() else ""}
+    return {"enabled": _push_enabled(), "public_key": VAPID_PUBLIC_KEY if _push_enabled() else "",
+            "android_enabled": _firebase_app() is not None}
 
 
 @app.post("/student/notifications/android")
@@ -5718,6 +5784,7 @@ def register_android_notifications(
     device_token = payload.token.strip()
     if not 20 <= len(device_token) <= 4096 or any(character.isspace() for character in device_token):
         raise HTTPException(status_code=422, detail="Invalid device notification token")
+    db.query(LecturerAndroidPushToken).filter(LecturerAndroidPushToken.token == device_token).delete(synchronize_session=False)
     registration = db.query(AndroidPushToken).filter(AndroidPushToken.token == device_token).first()
     if registration:
         registration.student_id = student.id
@@ -5725,6 +5792,36 @@ def register_android_notifications(
     else:
         db.add(AndroidPushToken(student_id=student.id, token=device_token,
                                 created_at=datetime.now(timezone.utc).isoformat()))
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/lecturer/notifications/android")
+def register_lecturer_android_notifications(
+    payload: AndroidPushTokenRequest, lecturer: Lecturer = Depends(require_lecturer_account),
+    db: Session = Depends(get_db),
+):
+    device_token = payload.token.strip()
+    if not 20 <= len(device_token) <= 4096 or any(character.isspace() for character in device_token):
+        raise HTTPException(status_code=422, detail="Invalid device notification token")
+    db.query(AndroidPushToken).filter(AndroidPushToken.token == device_token).delete(synchronize_session=False)
+    registration = db.query(LecturerAndroidPushToken).filter_by(token=device_token).first()
+    if registration:
+        registration.lecturer_id = lecturer.id
+        registration.created_at = datetime.now(timezone.utc).isoformat()
+    else:
+        db.add(LecturerAndroidPushToken(lecturer_id=lecturer.id, token=device_token,
+                                        created_at=datetime.now(timezone.utc).isoformat()))
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/lecturer/notifications/android")
+def unregister_lecturer_android_notifications(
+    payload: AndroidPushTokenRequest, lecturer: Lecturer = Depends(require_lecturer_account),
+    db: Session = Depends(get_db),
+):
+    db.query(LecturerAndroidPushToken).filter_by(lecturer_id=lecturer.id, token=payload.token.strip()).delete(synchronize_session=False)
     db.commit()
     return {"ok": True}
 
@@ -5754,6 +5851,7 @@ def subscribe_student_notifications(
     if not _push_enabled():
         raise HTTPException(status_code=503, detail="Push notifications have not been configured yet")
     endpoint, subscription_json = _push_subscription_data(payload)
+    db.query(LecturerPushSubscription).filter_by(endpoint=endpoint).delete(synchronize_session=False)
     for previous in db.query(MarketPushSubscription).filter_by(endpoint=endpoint).all():
         provider = db.get(Landlord, previous.landlord_id)
         if not provider or provider.linked_student_id != student.id:
@@ -5790,6 +5888,40 @@ def unsubscribe_student_notifications(
     return {"ok": True}
 
 
+@app.post("/lecturer/notifications/subscribe")
+def subscribe_lecturer_notifications(
+    payload: PushSubscriptionCreate, lecturer: Lecturer = Depends(require_lecturer_account),
+    db: Session = Depends(get_db),
+):
+    if not _push_enabled():
+        raise HTTPException(status_code=503, detail="Push notifications have not been configured yet")
+    endpoint, subscription_json = _push_subscription_data(payload)
+    db.query(PushSubscription).filter_by(endpoint=endpoint).delete(synchronize_session=False)
+    for previous in db.query(MarketPushSubscription).filter_by(endpoint=endpoint).all():
+        provider = db.get(Landlord, previous.landlord_id)
+        if not provider or provider.linked_lecturer_id != lecturer.id:
+            db.delete(previous)
+    saved = db.query(LecturerPushSubscription).filter_by(endpoint=endpoint).first()
+    if saved:
+        saved.lecturer_id, saved.subscription_json = lecturer.id, subscription_json
+        saved.created_at = datetime.now(timezone.utc).isoformat()
+    else:
+        db.add(LecturerPushSubscription(lecturer_id=lecturer.id, endpoint=endpoint,
+                                       subscription_json=subscription_json, created_at=datetime.now(timezone.utc).isoformat()))
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/lecturer/notifications/subscribe")
+def unsubscribe_lecturer_notifications(
+    payload: PushSubscriptionDelete, lecturer: Lecturer = Depends(require_lecturer_account),
+    db: Session = Depends(get_db),
+):
+    db.query(LecturerPushSubscription).filter_by(lecturer_id=lecturer.id, endpoint=payload.endpoint.strip()).delete(synchronize_session=False)
+    db.commit()
+    return {"ok": True}
+
+
 @app.post("/marketing/notifications/subscribe")
 def subscribe_market_notifications(payload: PushSubscriptionCreate, response: Response, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "private, no-store"
@@ -5798,6 +5930,7 @@ def subscribe_market_notifications(payload: PushSubscriptionCreate, response: Re
     endpoint, subscription_json = _push_subscription_data(payload)
     # One browser endpoint follows the account currently using it, avoiding alerts for a previous user.
     db.query(PushSubscription).filter(PushSubscription.endpoint == endpoint, PushSubscription.student_id != (landlord.linked_student_id or -1)).delete(synchronize_session=False)
+    db.query(LecturerPushSubscription).filter(LecturerPushSubscription.endpoint == endpoint, LecturerPushSubscription.lecturer_id != (landlord.linked_lecturer_id or -1)).delete(synchronize_session=False)
     saved = db.query(MarketPushSubscription).filter_by(endpoint=endpoint).first()
     if not saved:
         saved = MarketPushSubscription(endpoint=endpoint, landlord_id=landlord.id, subscription_json=subscription_json, created_at=datetime.now(timezone.utc).isoformat())
@@ -5939,6 +6072,75 @@ def student_messages(summary: bool = False, student: Student = Depends(require_s
 @app.get("/lecturer/messages")
 def lecturer_messages(summary: bool = False, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
     return _inbox(db, "lecturer", lecturer.id, summary)
+
+
+def _chat_pins(db: Session, owner_type: str, owner_id: int):
+    rows = db.query(ChatPin).filter(ChatPin.owner_type == owner_type, ChatPin.owner_id == owner_id).all()
+    return {"items": [{"peer_type": row.peer_type, "peer_id": row.peer_id, "pinned_at": row.pinned_at} for row in rows]}
+
+
+def _set_chat_pin(db: Session, owner_type: str, owner_id: int, payload: ChatPinRequest):
+    peer_type, peer_id = payload.peer_type.strip().lower(), payload.peer_id
+    if peer_type not in {"student", "lecturer", "landlord", "admin", "group"} or (peer_type == "admin" and peer_id != 0) or (peer_type != "admin" and peer_id < 1) or (peer_type, peer_id) == (owner_type, owner_id):
+        raise HTTPException(status_code=400, detail="Choose a valid chat to pin")
+    query = db.query(ChatPin).filter(ChatPin.owner_type == owner_type, ChatPin.owner_id == owner_id,
+                                      ChatPin.peer_type == peer_type, ChatPin.peer_id == peer_id)
+    existing = query.first()
+    if not payload.pinned:
+        if existing:
+            db.delete(existing)
+            db.commit()
+        return {"peer_type": peer_type, "peer_id": peer_id, "pinned": False}
+    if peer_type == "group":
+        if not _group_member(db, peer_id, (owner_type, owner_id)):
+            raise HTTPException(status_code=404, detail="This group is unavailable")
+    elif peer_type != "admin":
+        model = {"student": Student, "lecturer": Lecturer, "landlord": Landlord}[peer_type]
+        active = db.query(model).filter(model.id == peer_id, model.active.is_(True))
+        if peer_type != "landlord":
+            active = active.filter(model.approved.is_(True))
+        if active.first() is None:
+            raise HTTPException(status_code=404, detail="This contact is unavailable")
+    if not existing:
+        db.add(ChatPin(owner_type=owner_type, owner_id=owner_id, peer_type=peer_type,
+                       peer_id=peer_id, pinned_at=datetime.now(timezone.utc).isoformat()))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if query.first() is None:
+                raise
+    return {"peer_type": peer_type, "peer_id": peer_id, "pinned": True}
+
+
+@app.get("/student/chat-pins")
+def student_chat_pins(student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _chat_pins(db, "student", student.id)
+
+
+@app.put("/student/chat-pins")
+def student_set_chat_pin(payload: ChatPinRequest, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _set_chat_pin(db, "student", student.id, payload)
+
+
+@app.get("/lecturer/chat-pins")
+def lecturer_chat_pins(lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _chat_pins(db, "lecturer", lecturer.id)
+
+
+@app.put("/lecturer/chat-pins")
+def lecturer_set_chat_pin(payload: ChatPinRequest, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _set_chat_pin(db, "lecturer", lecturer.id, payload)
+
+
+@app.get("/admin/chat-pins")
+def admin_chat_pins(_pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _chat_pins(db, "admin", 0)
+
+
+@app.put("/admin/chat-pins")
+def admin_set_chat_pin(payload: ChatPinRequest, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _set_chat_pin(db, "admin", 0, payload)
 
 
 class MessageReadRequest(BaseModel):
@@ -6349,6 +6551,8 @@ def _update_chat_group(db: Session, group_id: int, actor: tuple[str, int], paylo
             if existing.is_admin and db.query(ChatGroupMember).filter(ChatGroupMember.group_id == group_id,
                     ChatGroupMember.is_admin.is_(True)).count() <= 1:
                 raise HTTPException(status_code=400, detail="Promote another group admin before removing the last admin")
+            db.query(ChatPin).filter(ChatPin.owner_type == kind, ChatPin.owner_id == person_id,
+                                     ChatPin.peer_type == "group", ChatPin.peer_id == group_id).delete(synchronize_session=False)
             db.delete(existing)
     group.updated_at = datetime.now(timezone.utc).isoformat()
     db.commit()
@@ -6364,6 +6568,17 @@ def _send_group_message(db: Session, group_id: int, actor: tuple[str, int], payl
                                content=content, created_at=datetime.now(timezone.utc).isoformat())
     group.updated_at = message.created_at
     db.add(message); db.commit(); db.refresh(message)
+    members = db.query(ChatGroupMember).filter(ChatGroupMember.group_id == group_id).all()
+    student_ids = [m.member_id for m in members if m.member_type == "student" and (m.member_type, m.member_id) != actor]
+    lecturer_ids = [m.member_id for m in members if m.member_type == "lecturer" and (m.member_type, m.member_id) != actor]
+    if student_ids:
+        student_ids = [i for (i,) in db.query(Student.id).filter(Student.id.in_(student_ids), Student.active.is_(True), Student.approved.is_(True)).all()]
+    if lecturer_ids:
+        lecturer_ids = [i for (i,) in db.query(Lecturer.id).filter(Lecturer.id.in_(lecturer_ids), Lecturer.active.is_(True), Lecturer.approved.is_(True)).all()]
+    notification_body = f"You have a new message in {group.name}."
+    tag = f"group-message-{group_id}-{message.id}"
+    _notify_students_by_push(db, student_ids, "New group message", notification_body, f"/students/messages?group={group_id}", tag)
+    _notify_lecturers_by_push(db, lecturer_ids, "New group message", notification_body, f"/lecturers/messages?group={group_id}", tag)
     return {"id": message.id, "sender_type": message.sender_type, "sender_id": message.sender_id,
             "sender_name": "Arounus Admin" if actor[0] == "admin" else _message_person(db, actor[0], actor[1]),
             "content": message.content, "created_at": message.created_at, "is_outgoing": True}
@@ -6371,6 +6586,7 @@ def _send_group_message(db: Session, group_id: int, actor: tuple[str, int], payl
 
 def _delete_chat_group(db: Session, group_id: int, actor: tuple[str, int]):
     group, _ = _require_group(db, group_id, actor, admin_only=True)
+    db.query(ChatPin).filter(ChatPin.peer_type == "group", ChatPin.peer_id == group_id).delete(synchronize_session=False)
     db.delete(group); db.commit()
     return {"ok": True}
 
@@ -6385,9 +6601,12 @@ def _leave_chat_group(db: Session, group_id: int, actor: tuple[str, int]):
     if member.is_admin and others:
         others[0].is_admin = True
     if not others:
+        db.query(ChatPin).filter(ChatPin.peer_type == "group", ChatPin.peer_id == group_id).delete(synchronize_session=False)
         db.delete(group)
         db.commit()
         return {"ok": True, "group_deleted": True}
+    db.query(ChatPin).filter(ChatPin.owner_type == actor[0], ChatPin.owner_id == actor[1],
+                             ChatPin.peer_type == "group", ChatPin.peer_id == group_id).delete(synchronize_session=False)
     db.delete(member)
     group.updated_at = datetime.now(timezone.utc).isoformat()
     db.commit()
@@ -6699,7 +6918,7 @@ def lecturer_broadcast_message(payload: LecturerBroadcastMessage, lecturer: Lect
     for student in recipients:
         db.add(DirectMessage(sender_type="lecturer", sender_id=lecturer.id, recipient_type="student", recipient_id=student.id, content=content, is_anonymous=False, created_at=now))
     db.commit()
-    _notify_students_by_push(db, [student.id for student in recipients], "New module message", f"A new message was sent to {_module_name(module_code)} students.", "/students", f"module-message-{module_code}-{now}")
+    _notify_students_by_push(db, [student.id for student in recipients], "New module message", f"A new message was sent to {_module_name(module_code)} students.", "/students/messages?" + urlencode({"peer_type": "lecturer", "peer_id": lecturer.id}), f"module-message-{module_code}-{now}")
     return {"ok": True, "recipient_count": len(recipients), "module_code": module_code}
 
 
@@ -6733,7 +6952,7 @@ def admin_broadcast_message(payload: AdminBroadcastMessage, _pin_ok: bool = Depe
         [student.id for student in recipients],
         "New Arounus message",
         "Arounus Admin sent you a new message.",
-        "/students",
+        "/students/messages?peer_type=admin&peer_id=0",
         f"admin-broadcast-{now}",
     )
     return {"ok": True, "recipient_count": len(recipients)}
@@ -10005,6 +10224,7 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
             db.close()
 
         room = _live_rooms.get(room_code)
+        started = room is None and role == "lecturer"
         if room is None:
             if role != "lecturer":
                 await websocket.send_json({"type": "error", "message": "This live lesson has not started yet"})
@@ -10040,6 +10260,10 @@ async def live_lesson_socket(websocket: WebSocket, room_code: str):
         if resumed:
             await _live_broadcast(room, {"type": "tutor-reconnected", "presentation": presentation}, exclude=peer_id)
         await _live_broadcast(room, {"type": "peer-joined", "id": peer_id, "name": display_name, "role": role}, exclude=peer_id)
+        if started:
+            # A reconnection during the grace period reuses the existing room.
+            # Only a genuinely new live classroom generates a push alert.
+            asyncio.create_task(asyncio.to_thread(_notify_live_started, room_code, secrets.token_hex(12)))
 
         while True:
             message = await websocket.receive_json()
@@ -10443,9 +10667,9 @@ def _root_frontend_page(request: Request):
 @app.get("/students/android/download", include_in_schema=False)
 def download_student_android_app():
     return FileResponse(
-        os.path.join("static", "downloads", "Arounus-Student-1.8.apk"),
+        os.path.join("static", "downloads", "Arounus-Student-1.9.apk"),
         media_type="application/vnd.android.package-archive",
-        filename="Arounus-Student-1.8.apk",
+        filename="Arounus-Student-1.9.apk",
         headers={"Cache-Control": "no-store"},
     )
 

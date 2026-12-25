@@ -194,6 +194,19 @@ class DirectMessageMedia(Base):
     data = deferred(Column(LargeBinary, nullable=False))
 
 
+class ChatPin(Base):
+    """A private, account-specific pinned conversation or group."""
+    __tablename__ = "chat_pins"
+    __table_args__ = (UniqueConstraint("owner_type", "owner_id", "peer_type", "peer_id", name="chat_pin_unique"),)
+
+    id = Column(Integer, primary_key=True)
+    owner_type = Column(String(16), nullable=False)
+    owner_id = Column(Integer, nullable=False)
+    peer_type = Column(String(16), nullable=False)
+    peer_id = Column(Integer, nullable=False)
+    pinned_at = Column(String, nullable=False)
+
+
 class ChatGroup(Base):
     """A private learning chat with membership controlled by its group admins."""
     __tablename__ = "chat_groups"
@@ -251,6 +264,27 @@ class AndroidPushToken(Base):
 
     id = Column(Integer, primary_key=True)
     student_id = Column(Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True)
+    token = Column(Text, nullable=False, unique=True)
+    created_at = Column(String, nullable=False)
+
+
+class LecturerPushSubscription(Base):
+    """A tutor's opted-in browser push endpoint."""
+    __tablename__ = "lecturer_push_subscriptions"
+
+    id = Column(Integer, primary_key=True)
+    lecturer_id = Column(Integer, ForeignKey("lecturers.id", ondelete="CASCADE"), nullable=False, index=True)
+    endpoint = Column(Text, nullable=False, unique=True)
+    subscription_json = Column(Text, nullable=False)
+    created_at = Column(String, nullable=False)
+
+
+class LecturerAndroidPushToken(Base):
+    """Firebase registration for a tutor's signed-in device."""
+    __tablename__ = "lecturer_android_push_tokens"
+
+    id = Column(Integer, primary_key=True)
+    lecturer_id = Column(Integer, ForeignKey("lecturers.id", ondelete="CASCADE"), nullable=False, index=True)
     token = Column(Text, nullable=False, unique=True)
     created_at = Column(String, nullable=False)
 

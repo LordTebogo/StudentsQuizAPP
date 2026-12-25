@@ -221,14 +221,83 @@ class MainActivity : Activity() {
     }
 
     private fun openNotificationDestination(intent: Intent?) {
-        if (!signedIn()) return
-        val tag = intent?.getStringExtra("notification_tag").orEmpty()
-        val url = intent?.getStringExtra("notification_url").orEmpty()
-        if (tag.startsWith("message-") || tag.startsWith("module-message-") || url.contains("messages=")) {
-            intent?.removeExtra("notification_tag")
-            intent?.removeExtra("notification_url")
-            showMessages()
+        val tag = intent?.getStringExtra("notification_tag") ?: intent?.getStringExtra("tag") ?: ""
+        val rawUrl = intent?.getStringExtra("notification_url") ?: intent?.getStringExtra("url") ?: ""
+        if (rawUrl.isBlank() && tag.isBlank()) return
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
+        if (uri.scheme != null && (uri.scheme != "https" || uri.host != "arounus.com")) return
+        val path = uri.path.orEmpty()
+        val desiredRole = when {
+            path.startsWith("/lecturers") -> "lecturer"
+            path.startsWith("/students") || path == "/live" -> "student"
+            else -> chatRolePath()
         }
+        if (token.isBlank() || offlineSession) {
+            if (desiredRole == "lecturer") showTutorLogin()
+            return
+        }
+        if (desiredRole != chatRolePath()) {
+            message("This notification belongs to your other Arounus account. Sign in with that role to open it.")
+            return
+        }
+        listOf("notification_tag", "notification_url", "tag", "url").forEach { intent?.removeExtra(it) }
+        if (path == "/students/messages" || path == "/lecturers/messages") {
+            showMessages()
+            val groupId = uri.getQueryParameter("group")?.toIntOrNull()?.takeIf { it > 0 }
+            if (groupId != null) {
+                request("/${chatRolePath()}/chat-groups/$groupId") { data ->
+                    val group = data.optJSONObject("group") ?: return@request
+                    showGroupThread(groupId, group.optString("name", "Group chat"), group.optBoolean("is_admin"))
+                }
+                return
+            }
+            val messageId = uri.getQueryParameter("message")?.toIntOrNull()?.takeIf { it > 0 }
+            val peerType = uri.getQueryParameter("peer_type").orEmpty()
+            val peerId = uri.getQueryParameter("peer_id")?.toIntOrNull()
+            if (messageId != null || (peerType in setOf("student", "lecturer", "admin", "landlord") && peerId != null)) {
+                request("/${chatRolePath()}/messages") { data ->
+                    val row = data.optJSONArray("items").objects().firstOrNull {
+                        if (messageId != null) it.optInt("id") == messageId
+                        else it.optString("peer_type") == peerType && it.optInt("peer_id") == peerId
+                    }
+                    if (row == null) { message("This message is no longer available on your account."); return@request }
+                    val kind = row.optString("peer_type")
+                    val id = row.optInt("peer_id")
+                    val anonymous = if (kind != "admin" && row.isNull("peer_id")) row.optInt("id") else null
+                    showConversation(kind, id, row.optString("peer_name", "Conversation"), anonymous)
+                }
+            }
+            return
+        }
+        if (path == "/students" && chatRolePath() == "student") {
+            val quizId = uri.getQueryParameter("quiz")?.toIntOrNull()?.takeIf { it > 0 }
+            if (quizId != null) { showQuiz(quizId); return }
+            if (tag.startsWith("quiz-")) {
+                tag.removePrefix("quiz-").toIntOrNull()?.takeIf { it > 0 }?.let { showQuiz(it); return }
+            }
+        }
+        if (path == "/live" && chatRolePath() == "student") {
+            val room = uri.getQueryParameter("room").orEmpty().uppercase(Locale.ROOT)
+            val module = uri.getQueryParameter("module")
+            val tutor = uri.getQueryParameter("tutor")?.toIntOrNull()
+            if (room.matches(Regex("[A-Z0-9_-]{4,32}"))) {
+                openClassroom(module, tutor)
+                request("/student/live-classrooms") { data ->
+                    val session = data.optJSONArray("sessions").objects().firstOrNull { it.optString("room") == room }
+                    if (session == null) { message("This live classroom has ended or is not available to your account."); return@request }
+                    startActivity(Intent(this, ClassroomActivity::class.java)
+                        .putExtra("room_code", room).putExtra("class_name", session.optString("module_name", "Live classroom"))
+                        .putExtra("join_from_notification", true))
+                }
+                return
+            }
+            openClassroom(module, tutor); return
+        }
+        if (path == "/market" || (path == "/" && uri.getQueryParameter("messages") == "1")) {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://arounus.com" + (if (uri.scheme == null) rawUrl else uri.encodedPath + "?" + uri.encodedQuery.orEmpty()))))
+            return
+        }
+        if (tag.startsWith("message-") || tag.startsWith("module-message-") || tag.startsWith("admin-broadcast-")) showMessages()
     }
 
     override fun onDestroy() {
@@ -634,7 +703,7 @@ class MainActivity : Activity() {
             entry("C", "Chats") { showMessages() }
             entry("G", "Groups") { showChatGroups() }
             entry("M", "Module robot") { showModuleRobot() }
-            entry("X", "Sign out") { token = ""; accountType = "student"; getSharedPreferences("student", MODE_PRIVATE).edit().remove("lecturer_token").remove("account_type").apply(); showLogin() }
+            entry("X", "Sign out") { unregisterNotifications(); token = ""; accountType = "student"; getSharedPreferences("student", MODE_PRIVATE).edit().remove("lecturer_token").remove("account_type").apply(); showLogin() }
             drawerLayer.visibility = View.VISIBLE; return
         }
         entry("◎", "My profile") { showAccount() }
@@ -672,6 +741,8 @@ class MainActivity : Activity() {
         menuIcon.setOnClickListener { openDrawer() }
         menuIcon.visibility = View.VISIBLE
         searchIcon.text = "\u2315"
+        searchIcon.contentDescription = "Search modules and topics"
+        searchIcon.setOnClickListener { showSearch() }
         searchIcon.visibility = if (accountType == "lecturer") View.INVISIBLE else View.VISIBLE
         if (auth) {
             val intro = LinearLayout(this).apply {
@@ -866,8 +937,9 @@ class MainActivity : Activity() {
         }
     }
     private fun ensureNotifications() {
-        if (accountType != "student") return
         if (FirebaseApp.getApps(this).isEmpty()) return
+        getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(
+            android.app.NotificationChannel("student_updates", "Arounus updates", android.app.NotificationManager.IMPORTANCE_DEFAULT))
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             val settings = getSharedPreferences("student", MODE_PRIVATE)
             if (!settings.getBoolean("notification_permission_asked", false)) {
@@ -876,9 +948,12 @@ class MainActivity : Activity() {
             }
             return
         }
+        val session = token
+        val role = chatRolePath()
+        if (session.isBlank() || offlineSession) return
         FirebaseMessaging.getInstance().token.addOnSuccessListener { deviceToken ->
-            if (token.isNotBlank()) thread {
-                runCatching { rawFetch("/student/notifications/android", "POST", JSONObject().put("token", deviceToken).toString()) }
+            if (token == session && chatRolePath() == role) thread {
+                StudentMessagingService.registerDevice(role, session, deviceToken)
             }
         }
     }
@@ -908,11 +983,13 @@ class MainActivity : Activity() {
     private fun unregisterNotifications() {
         if (FirebaseApp.getApps(this).isEmpty() || token.isBlank()) return
         val oldSession = token
+        val role = chatRolePath()
+        val header = chatTokenHeader()
         FirebaseMessaging.getInstance().token.addOnSuccessListener { deviceToken -> thread {
             runCatching {
-                val connection = (URL("$base/student/notifications/android").openConnection() as HttpURLConnection).apply {
+                val connection = (URL("$base/$role/notifications/android").openConnection() as HttpURLConnection).apply {
                     requestMethod = "DELETE"; connectTimeout = 10000; readTimeout = 10000
-                    setRequestProperty("X-Student-Token", oldSession)
+                    setRequestProperty(header, oldSession)
                     setRequestProperty("Content-Type", "application/json")
                     doOutput = true
                 }
@@ -1045,6 +1122,7 @@ class MainActivity : Activity() {
                 offlineLibrary.saveAccount(studentNumber(), getSharedPreferences("student", MODE_PRIVATE).getString("full_name", "Student") ?: "Student", identifier.text.toString().trim(), enteredPassword)
                 enteredPassword.fill('\u0000')
                 showHome()
+                openNotificationDestination(intent)
             }
         }
         secondaryButton("Use saved learning offline") {
@@ -1077,9 +1155,11 @@ class MainActivity : Activity() {
             request("/lecturers/login", "POST", JSONObject().put("email", email.text.toString().trim()).put("password", password.text.toString())) { data ->
                 accountType = "lecturer"; token = data.getString("token"); offlineSession = false
                 val lecturer = data.optJSONObject("lecturer") ?: JSONObject()
-                getSharedPreferences("student", MODE_PRIVATE).edit().putString("account_type", "lecturer")
+                getSharedPreferences("student", MODE_PRIVATE).edit().remove("token").putString("account_type", "lecturer")
                     .putString("lecturer_token", token).putString("lecturer_name", lecturer.optString("full_name", "Tutor")).apply()
                 showTutorHome()
+                ensureNotifications()
+                openNotificationDestination(intent)
             }
         }
         secondaryButton("Back to student sign in") { showLogin() }
@@ -1093,6 +1173,7 @@ class MainActivity : Activity() {
         featureCard("\u2726", "Group chats", "Bring your study group together.") { showChatGroups() }
         featureCard("\u2728", "Study buddy", "Find quizzes, tasks and live sessions.") { showModuleRobot() }
         secondaryButton("Sign out") {
+            unregisterNotifications()
             token = ""; accountType = "student"
             getSharedPreferences("student", MODE_PRIVATE).edit().remove("account_type").remove("lecturer_token").apply()
             showLogin()
@@ -1117,6 +1198,7 @@ class MainActivity : Activity() {
                 token = data.getString("token")
                 saveSession(data)
                 showHome()
+                openNotificationDestination(intent)
             }
         }
         secondaryButton("Back to sign in") { showLogin() }
@@ -1126,6 +1208,8 @@ class MainActivity : Activity() {
         val student = data.optJSONObject("student") ?: JSONObject()
         getSharedPreferences("student", MODE_PRIVATE).edit()
             .putString("token", token)
+            .putString("account_type", "student")
+            .remove("lecturer_token")
             .putString("student_number", student.optString("student_number"))
             .putString("full_name", student.optString("full_name"))
             .apply()
@@ -2127,6 +2211,50 @@ class MainActivity : Activity() {
             setOnClickListener { action() }
         }
 
+    private fun chatShortcut(label: String, group: Boolean, action: () -> Unit): LinearLayout =
+        LinearLayout(this).apply {
+            val tint = if (group) Color.rgb(106, 76, 181) else Color.rgb(8, 124, 113)
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Color.argb(30, 106, 76, 181)),
+                shape(if (group) Color.rgb(245, 241, 252) else Color.rgb(235, 250, 244), 23), null
+            )
+            val glyph = object : View(this@MainActivity) {
+                private val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = tint; strokeWidth = 1.8f; strokeCap = android.graphics.Paint.Cap.ROUND
+                    strokeJoin = android.graphics.Paint.Join.ROUND; style = android.graphics.Paint.Style.STROKE
+                }
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    super.onDraw(canvas)
+                    canvas.save()
+                    canvas.scale(width / 24f, height / 24f)
+                    if (group) {
+                        canvas.drawCircle(9f, 8f, 3f, pen)
+                        canvas.drawCircle(17f, 9f, 2.4f, pen)
+                        canvas.drawRoundRect(3.5f, 13f, 14.5f, 20f, 3f, 3f, pen)
+                        canvas.drawArc(13f, 13.5f, 22f, 20f, -90f, 180f, false, pen)
+                    } else {
+                        canvas.drawRoundRect(3.5f, 4f, 20.5f, 18f, 3f, 3f, pen)
+                        canvas.drawLine(8f, 18f, 5f, 21f, pen)
+                        canvas.drawLine(12f, 7.5f, 12f, 14.5f, pen)
+                        canvas.drawLine(8.5f, 11f, 15.5f, 11f, pen)
+                    }
+                    canvas.restore()
+                }
+            }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            addView(glyph, LinearLayout.LayoutParams(dp(18), dp(18)))
+            addView(text(label, 14f, tint, true).apply {
+                gravity = Gravity.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(7) })
+            contentDescription = label
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+
     private fun chatRow(action: () -> Unit): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -2143,80 +2271,261 @@ class MainActivity : Activity() {
     private fun showMessages() {
         enterRoute("messages") { showMessages() }
         heading("Chats")
+        val connect = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(92)
+            setPadding(dp(18), dp(17), dp(18), dp(17))
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.rgb(106, 67, 185), Color.rgb(44, 93, 135))).apply { cornerRadius = dp(20).toFloat() }
+        }
+        connect.addView(text("Connect", 23f, Color.WHITE, true))
+        body.addView(connect, margin(3, 10))
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(15), dp(12), dp(12), dp(12))
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(chatDark, Color.rgb(76, 50, 134))).apply { cornerRadius = dp(22).toFloat() }
         }
-        actions.addView(text("Message any registered learner or tutor", 15f, Color.WHITE, true).apply {
-            setPadding(0, 0, dp(8), 0)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(chatAction("New chat", 14f) { showContacts() })
-        body.addView(actions, margin(4, 12))
-        secondaryButton("Group chats") { showChatGroups() }
-        secondaryButton("Module robot and live sessions") { showModuleRobot() }
-        val filter = field("Search chats").apply { background = shape(chatSurface, 15, chatLine) }
+        actions.addView(chatShortcut("New chat", false) { showContacts() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(4) })
+        actions.addView(chatShortcut("Group chats", true) { showChatGroups() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4) })
+        body.addView(actions, margin(0, 4))
+        val filter = field("Search names or module codes").apply {
+            background = shape(chatSurface, 15, chatLine)
+            minHeight = dp(48)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        searchIcon.visibility = View.VISIBLE
+        searchIcon.contentDescription = "Search chats"
+        searchIcon.setOnClickListener {
+            filter.requestFocus()
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .showSoftInput(filter, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
         val unreadFilter = CheckBox(this).apply {
             text = "Unread only"; setTextColor(ink); minHeight = dp(44)
             buttonTintList = android.content.res.ColorStateList.valueOf(chatLime)
         }
-        body.addView(unreadFilter, margin(3, 0))
+        val preferences = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        }
+        preferences.addView(unreadFilter, LinearLayout.LayoutParams(0, -2, 1f))
+        preferences.addView(text("\u2726  Study buddy", 13f, violet, true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(44)
+            setPadding(dp(10), 0, dp(10), 0)
+            contentDescription = "Module robot and live sessions"
+            isFocusable = true
+            setOnClickListener { showModuleRobot() }
+        }, LinearLayout.LayoutParams(-2, -2))
+        body.addView(preferences, margin(1, 0))
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(list, margin(10, 0))
-        request("/${chatRolePath()}/messages?summary=true") { data ->
-            val items = data.optJSONArray("items") ?: JSONArray()
-            updateUnreadMessageBadge(items.objects().sumOf { it.optInt("unread_count") })
-            updateNavigation()
-            fun render(query: String) {
-                list.removeAllViews()
-                var shown = 0
-                for (i in 0 until items.length()) {
-                    val item = items.optJSONObject(i) ?: continue
-                    val name = item.optString("peer_name", "Conversation")
-                    if (!name.contains(query, true) && !item.optString("content").contains(query, true)) continue
-                    val type = item.optString("peer_type")
-                    val id = item.optInt("peer_id")
-                    val unread = item.optInt("unread_count")
-                    if (unreadFilter.isChecked && unread == 0) continue
-                    val anonymousId = if (item.isNull("peer_id")) item.optInt("id") else null
-                    val row = chatRow { showConversation(type, id, name, anonymousId) }
-                    row.addView(chatAvatar(name), LinearLayout.LayoutParams(dp(52), dp(52)))
-                    val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, dp(8), 0) }
-                    copy.addView(text(name, 16f, ink, true).apply {
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                    })
-                    copy.addView(text((if (item.optBoolean("is_outgoing")) "You: " else "") + item.optString("content"), 14f, muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, margin(5, 0))
-                    row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-                    val meta = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
-                    meta.addView(text(item.optString("created_at").take(10), 11f, chatMuted))
-                    if (unread > 0) meta.addView(text("$unread", 12f, chatDark, true).apply {
-                        gravity = Gravity.CENTER
-                        minWidth = dp(26)
-                        setPadding(dp(5), 0, dp(5), 0)
-                        background = shape(chatLime, 16)
-                        contentDescription = "$unread unread messages"
-                    }, LinearLayout.LayoutParams(-2, dp(26)).apply { topMargin = dp(5) })
-                    row.addView(meta)
-                    list.addView(row, margin(0, 7))
-                    shown++
-                }
-                if (shown == 0) list.addView(text(when {
-                    query.isNotBlank() -> "No chats match your search."
-                    unreadFilter.isChecked -> "You’re all caught up."
-                    else -> "No chats yet. Tap New chat to start one."
-                }, 15f, muted).apply { gravity = Gravity.CENTER; setPadding(dp(18), dp(60), dp(18), dp(24)) })
-            }
-            filter.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { render(s?.toString() ?: "") }
-                override fun afterTextChanged(s: Editable?) {}
-            })
-            unreadFilter.setOnCheckedChangeListener { _, _ -> render(filter.text.toString()) }
-            render("")
+        var items = emptyList<JSONObject>()
+        var people = emptyList<JSONObject>()
+        var groups = emptyList<JSONObject>()
+        val pins = mutableSetOf<String>()
+        var pinsReady = false
+        var pinRevision = 0
+        val pinBusy = mutableSetOf<String>()
+        var loadingChats = true
+        var loadingPeople = true
+        var directoryFailed = false
+        fun personKey(type: String, id: Int) = "$type:$id"
+        fun roleLabel(type: String) = when (type) {
+            "lecturer" -> "Tutor"
+            "student" -> "Learner"
+            "admin" -> "Arounus support"
+            "group" -> "Group chat"
+            else -> "Contact"
         }
+        data class ConnectRow(val type: String, val id: Int, val name: String,
+            val modules: List<String>? = null, val anonymousId: Int? = null,
+            val latest: String = "", val preview: String = "", val unread: Int = 0,
+            val groupAdmin: Boolean = false) {
+            val key get() = if (anonymousId == null) "$type:$id" else "$type:anonymous:$anonymousId"
+            val canPin get() = anonymousId == null && (id > 0 || type == "admin") &&
+                type in setOf("student", "lecturer", "admin", "landlord", "group")
+        }
+        fun render() {
+            val query = filter.text.toString().trim()
+            list.removeAllViews()
+            val directory = people.associateBy { personKey(it.optString("type"), it.optInt("id")) }
+            val contacts = linkedMapOf<String, ConnectRow>()
+            var shown = 0
+            for (item in items) {
+                val type = item.optString("peer_type")
+                val id = item.optInt("peer_id")
+                val anonymousId = if (type != "admin" && item.isNull("peer_id")) item.optInt("id") else null
+                val key = if (anonymousId == null) personKey(type, id) else "$type:anonymous:$anonymousId"
+                val person = if (anonymousId == null) directory[key] else null
+                val modules = person?.let { registeredModuleCodes(it) }
+                val name = person?.optString("full_name")?.takeIf { it.isNotBlank() } ?: item.optString("peer_name", "Conversation")
+                val candidate = ConnectRow(type, id, name, modules, anonymousId, item.optString("created_at"),
+                    (if (item.optBoolean("is_outgoing")) "You: " else "") + item.optString("content"), item.optInt("unread_count"))
+                val existing = contacts[key]
+                if (existing == null || learnerTimestamp(candidate.latest) > learnerTimestamp(existing.latest)) contacts[key] = candidate
+            }
+            contacts.putIfAbsent(personKey("admin", 0), ConnectRow("admin", 0, "Arounus Admin", preview = "Learning support and account help"))
+            for (person in people) {
+                val type = person.optString("type")
+                val id = person.optInt("id")
+                if (id <= 0 || type !in setOf("student", "lecturer")) continue
+                contacts.putIfAbsent(personKey(type, id), ConnectRow(type, id,
+                    person.optString("full_name", "Arounus member"), registeredModuleCodes(person), preview = roleLabel(type)))
+            }
+            for (group in groups) {
+                val id = group.optInt("id")
+                if (id <= 0) continue
+                contacts[personKey("group", id)] = ConnectRow("group", id, group.optString("name", "Group chat"),
+                    listOf(group.optString("module_code")).filter { it.isNotBlank() },
+                    latest = group.optString("latest_created_at"), preview = group.optString("latest_message").ifBlank { "${group.optInt("member_count")} members" },
+                    groupAdmin = group.optBoolean("is_admin"))
+            }
+            val ordered = contacts.values.sortedWith(compareByDescending<ConnectRow> { it.canPin && it.key in pins }
+                .thenByDescending { learnerTimestamp(it.latest) }.thenBy { it.name.lowercase(Locale.ROOT) })
+            var section = ""
+            for (contact in ordered) {
+                val name = contact.name
+                val unread = contact.unread
+                if (unreadFilter.isChecked && unread == 0) continue
+                if (!learnerSearchMatches(query, name, contact.type, roleLabel(contact.type), contact.preview, contact.modules.orEmpty().joinToString(" "))) continue
+                val nextSection = when {
+                    contact.canPin && contact.key in pins -> "PINNED"
+                    contact.latest.isNotBlank() -> "RECENT"
+                    else -> "PEOPLE AND GROUPS"
+                }
+                if (nextSection != section) {
+                    section = nextSection
+                    list.addView(text(section, 11f, chatMuted, true).apply {
+                        setPadding(dp(5), dp(6), 0, dp(7))
+                    })
+                }
+                val row = chatRow {
+                    if (contact.type == "group") showGroupThread(contact.id, name, contact.groupAdmin)
+                    else showConversation(contact.type, contact.id, name, contact.anonymousId, contact.modules)
+                }
+                row.addView(chatAvatar(name), LinearLayout.LayoutParams(dp(52), dp(52)))
+                val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, dp(8), 0) }
+                copy.addView(text(name, 16f, ink, true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                copy.addView(text(contact.preview.ifBlank { roleLabel(contact.type) }, 14f, muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, margin(5, 0))
+                row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+                val meta = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+                if (contact.latest.isNotBlank()) meta.addView(text(contact.latest.take(10), 11f, chatMuted))
+                if (unread > 0) meta.addView(text("$unread", 12f, chatDark, true).apply {
+                    gravity = Gravity.CENTER
+                    minWidth = dp(26)
+                    setPadding(dp(5), 0, dp(5), 0)
+                    background = shape(chatLime, 16)
+                    contentDescription = "$unread unread messages"
+                }, LinearLayout.LayoutParams(-2, dp(26)).apply { topMargin = dp(5) })
+                row.addView(meta)
+                if (pinsReady && contact.canPin) {
+                    val pinned = contact.key in pins
+                    val pin = text(if (pinned) "Unpin" else "Pin", 12f, if (pinned) chatDark else chatMuted, true).apply {
+                        gravity = Gravity.CENTER
+                        minHeight = dp(44)
+                        minWidth = dp(48)
+                        background = shape(if (pinned) chatLime else chatSurface, 12, chatLine)
+                        contentDescription = "${if (pinned) "Unpin" else "Pin"} $name"
+                        isEnabled = contact.key !in pinBusy
+                        isFocusable = true
+                        setOnClickListener {
+                            if (!pinBusy.add(contact.key)) return@setOnClickListener
+                            pinRevision++
+                            render()
+                            request("/${chatRolePath()}/chat-pins", "PUT", JSONObject()
+                                .put("peer_type", contact.type).put("peer_id", contact.id).put("pinned", !pinned),
+                                onFailure = { pinBusy.remove(contact.key); pinRevision++; render() }) {
+                                if (pinned) pins.remove(contact.key) else pins.add(contact.key)
+                                pinBusy.remove(contact.key); pinRevision++; render()
+                            }
+                        }
+                    }
+                    row.addView(pin, LinearLayout.LayoutParams(-2, dp(44)).apply { leftMargin = dp(8) })
+                }
+                list.addView(row, margin(0, 7))
+                shown++
+            }
+            if (loadingChats || (loadingPeople && !unreadFilter.isChecked)) {
+                list.addView(text(if (unreadFilter.isChecked) "Loading chats…" else "Loading registered people…", 14f, muted).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(20), dp(16), dp(20)) })
+            } else if (shown == 0) {
+                list.addView(text(when {
+                    unreadFilter.isChecked && query.isBlank() -> "You're all caught up."
+                    query.isNotBlank() -> "No people or chats match your search."
+                    else -> "No registered people found."
+                }, 15f, muted).apply { gravity = Gravity.CENTER; setPadding(dp(18), dp(30), dp(18), dp(24)) })
+            }
+            if (directoryFailed && !unreadFilter.isChecked) {
+                list.addView(text("Could not load registered people. Reopen Chats to retry.", 14f, muted).apply { setPadding(dp(12), dp(8), dp(12), dp(16)) })
+            }
+        }
+        filter.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render()
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        unreadFilter.setOnCheckedChangeListener { _, _ -> render() }
+        render()
+        request("/${chatRolePath()}/messages?summary=true", onFailure = { loadingChats = false; render() }) { data ->
+            items = data.optJSONArray("items").objects()
+            loadingChats = false
+            updateUnreadMessageBadge(items.sumOf { it.optInt("unread_count") })
+            updateNavigation()
+            render()
+        }
+        request("/${chatRolePath()}/message-people", onFailure = { loadingPeople = false; directoryFailed = true; render() }) { data ->
+            people = data.optJSONArray("items").objects()
+            loadingPeople = false
+            render()
+        }
+        request("/${chatRolePath()}/chat-groups") { data ->
+            groups = data.optJSONArray("items").objects()
+            render()
+        }
+        val version = screenVersion
+        val role = chatRolePath()
+        fun applyPinData(data: JSONObject) {
+            pins.clear()
+            pins.addAll(data.optJSONArray("items").objects().map { personKey(it.optString("peer_type"), it.optInt("peer_id")) })
+            pinsReady = true
+        }
+        request("/$role/chat-pins") { data -> applyPinData(data); render() }
+        fun refreshConnections() {
+            if (version != screenVersion || isDestroyed) return
+            if (!chatForeground || offlineSession || token.isBlank()) {
+                sessionHandler.postDelayed({ refreshConnections() }, 20000)
+                return
+            }
+            val revision = pinRevision
+            thread {
+                runCatching { refreshSessionIfNeeded() }
+                val summaries = runCatching { rawFetch("/$role/messages?summary=true")?.let { JSONArray(it).objects() } }.getOrNull()
+                val directory = runCatching { rawFetch("/$role/message-people")?.let { JSONArray(it).objects() } }.getOrNull()
+                val freshGroups = runCatching { rawFetch("/$role/chat-groups")?.let { JSONObject(it).optJSONArray("items").objects() } }.getOrNull()
+                val freshPins = runCatching { rawFetch("/$role/chat-pins")?.let { JSONObject(it) } }.getOrNull()
+                runOnUiThread {
+                    if (version != screenVersion || isDestroyed) return@runOnUiThread
+                    summaries?.let { items = it; loadingChats = false; updateUnreadMessageBadge(items.sumOf { row -> row.optInt("unread_count") }); updateNavigation() }
+                    directory?.let { people = it; loadingPeople = false; directoryFailed = false }
+                    freshGroups?.let { groups = it }
+                    if (freshPins != null && revision == pinRevision && pinBusy.isEmpty()) applyPinData(freshPins)
+                    render()
+                    sessionHandler.postDelayed({ refreshConnections() }, 20000)
+                }
+            }
+        }
+        sessionHandler.postDelayed({ refreshConnections() }, 20000)
+    }
+
+    private fun registeredModuleCodes(person: JSONObject?): List<String> {
+        val codes = person?.optJSONArray("module_codes") ?: return emptyList()
+        return (0 until codes.length()).mapNotNull { index ->
+            (codes.opt(index) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        }.distinct()
     }
 
     private fun chatAvatar(name: String): TextView {
@@ -2241,23 +2550,26 @@ class MainActivity : Activity() {
         val search = field("Search names or module codes")
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(results, margin(6, 0))
-        chatContact("Arounus Admin", "Learning support and account help") { showConversation("admin", 0, "Arounus Admin") }
         var people = JSONArray()
+        var loading = true
         fun render(queryText: String) {
             val query = queryText.trim()
             results.removeAllViews()
-            val found = (0 until people.length()).mapNotNull { people.optJSONObject(it) }.filter { person ->
-                query.isBlank() || person.optString("full_name").contains(query, true) ||
-                    person.optString("type").contains(query, true) ||
-                    (person.optJSONArray("module_codes") ?: JSONArray()).objects().any { it.toString().contains(query, true) }
+            if (learnerSearchMatches(query, "Arounus Admin", "Learning support")) {
+                chatContact("Arounus Admin", "Learning support and account help", results) { showConversation("admin", 0, "Arounus Admin") }
             }
-            if (found.isEmpty()) results.addView(text("No active accounts matched. Try another name or module code.", 14f, muted).apply { setPadding(0, dp(16), 0, dp(10)) })
+            val found = (0 until people.length()).mapNotNull { people.optJSONObject(it) }.filter { person ->
+                learnerSearchMatches(query, person.optString("full_name"), person.optString("type"),
+                    if (person.optString("type") == "lecturer") "Tutor" else "Learner", registeredModuleCodes(person).joinToString(" "))
+            }
+            if (loading) results.addView(text("Loading registered people…", 14f, muted).apply { setPadding(0, dp(16), 0, dp(10)) })
+            else if (found.isEmpty() && results.childCount == 0) results.addView(text("No active accounts matched. Try another name or module code.", 14f, muted).apply { setPadding(0, dp(16), 0, dp(10)) })
             found.forEach { person ->
                 val name = person.optString("full_name", "Arounus member")
                 val kind = person.optString("type")
-                val modules = (person.optJSONArray("module_codes") ?: JSONArray()).objects().map { it.toString() }
+                val modules = registeredModuleCodes(person)
                 val role = if (kind == "lecturer") "Tutor" else "Student"
-                chatContact(name, role) { showConversation(kind, person.optInt("id"), name, moduleCodes = modules) }
+                chatContact(name, role, results) { showConversation(kind, person.optInt("id"), name, moduleCodes = modules) }
             }
         }
         search.addTextChangedListener(object : TextWatcher {
@@ -2265,20 +2577,22 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render(s?.toString().orEmpty())
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        request("/${chatRolePath()}/message-people") { data ->
+        render("")
+        request("/${chatRolePath()}/message-people", onFailure = { loading = false; render(search.text.toString()) }) { data ->
             people = data.optJSONArray("items") ?: JSONArray()
+            loading = false
             render(search.text.toString())
         }
     }
 
-    private fun chatContact(name: String, detail: String, action: () -> Unit) {
+    private fun chatContact(name: String, detail: String, container: LinearLayout, action: () -> Unit) {
         val row = chatRow(action)
         row.addView(chatAvatar(name), LinearLayout.LayoutParams(dp(52), dp(52)))
         val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, 0, 0) }
         copy.addView(text(name, 17f, ink, true))
         copy.addView(text(detail, 13f, muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, margin(4, 0))
         row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        body.addView(row, margin(0, 7))
+        container.addView(row, margin(0, 7))
     }
 
     private fun showChatGroups() {
@@ -2286,17 +2600,31 @@ class MainActivity : Activity() {
         heading("Group chats")
         line("Group creators are group admins. They can rename the group, manage members, and delete it.")
         button("Create group") { showGroupBuilder() }
-        request("/${chatRolePath()}/chat-groups") { data ->
-            val groups = data.optJSONArray("items") ?: JSONArray()
-            if (groups.length() == 0) emptyState("G", "No groups yet", "Create a group and invite students or tutors.")
-            for (i in 0 until groups.length()) {
-                val group = groups.optJSONObject(i) ?: continue
+        val groupList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(groupList, margin(10, 0))
+        var groups = emptyList<JSONObject>()
+        var pinned = emptySet<Int>()
+        var loaded = false
+        fun renderGroups() {
+            groupList.removeAllViews()
+            if (!loaded) return
+            if (groups.isEmpty()) groupList.addView(text("No groups yet", 16f, muted))
+            for (group in groups.sortedWith(compareByDescending<JSONObject> { it.optInt("id") in pinned }
+                .thenByDescending { learnerTimestamp(it.optString("latest_created_at")) }
+                .thenBy { it.optString("name").lowercase(Locale.ROOT) })) {
                 val id = group.optInt("id"); val name = group.optString("name", "Group chat")
-                val detail = "${group.optInt("member_count")} members" + if (group.optString("module_code").isNotBlank()) " · ${group.optString("module_code")}" else ""
-                featureCard("G", name, group.optString("latest_message").ifBlank { detail }) {
+                val detail = "${group.optInt("member_count")} members"
+                chatContact(name, (if (id in pinned) "Pinned · " else "") + group.optString("latest_message").ifBlank { detail }, groupList) {
                     showGroupThread(id, name, group.optBoolean("is_admin"))
                 }
             }
+        }
+        request("/${chatRolePath()}/chat-groups") { data ->
+            groups = data.optJSONArray("items").objects(); loaded = true; renderGroups()
+        }
+        request("/${chatRolePath()}/chat-pins") { data ->
+            pinned = data.optJSONArray("items").objects().filter { it.optString("peer_type") == "group" }.map { it.optInt("peer_id") }.toSet()
+            renderGroups()
         }
     }
 
@@ -2316,8 +2644,7 @@ class MainActivity : Activity() {
             results.removeAllViews()
             request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
                 val items = (data.optJSONArray("items") ?: JSONArray()).objects().filter { person ->
-                    moduleFilter.isBlank() || (person.optJSONArray("module_codes") ?: JSONArray()).objects()
-                        .any { it.toString().equals(moduleFilter, ignoreCase = true) }
+                    moduleFilter.isBlank() || registeredModuleCodes(person).any { it.equals(moduleFilter, ignoreCase = true) }
                 }
                 if (items.isEmpty()) results.addView(text("No registered students or tutors matched this search and module.", 14f, muted).apply { setPadding(0, dp(10), 0, dp(10)) })
                 for (person in items) {
@@ -2381,8 +2708,7 @@ class MainActivity : Activity() {
                 if (query.length < 2) { message("Enter a name or module code."); return@setPositiveButton }
                 request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
                     val items = (data.optJSONArray("items") ?: JSONArray()).objects().filter { person ->
-                        moduleFilter.isBlank() || (person.optJSONArray("module_codes") ?: JSONArray()).objects()
-                            .any { it.toString().equals(moduleFilter, ignoreCase = true) }
+                        moduleFilter.isBlank() || registeredModuleCodes(person).any { it.equals(moduleFilter, ignoreCase = true) }
                     }
                     if (items.isEmpty()) { message("No registered members matched this search and module."); return@request }
                     val people = items
@@ -2604,14 +2930,14 @@ class MainActivity : Activity() {
 
     private fun showConversation(type: String, id: Int, name: String, anonymousId: Int? = null, moduleCodes: List<String>? = null) {
         val key = "conversation:$type:$id:${anonymousId ?: 0}"
-        enterRoute(key) { showConversation(type, id, name, anonymousId) }
+        enterRoute(key) { showConversation(type, id, name, anonymousId, moduleCodes) }
         heading(name)
-        if (type == "student" || type == "lecturer") {
+        if (anonymousId == null && (type == "student" || type == "lecturer")) {
             val status = text(if (moduleCodes == null) "Loading registered modules…" else moduleStatus(type, moduleCodes), 13f, muted)
             body.addView(status, margin(2, 4))
             if (moduleCodes == null && id > 0) request("/${chatRolePath()}/message-people?person_type=${Uri.encode(type)}&person_id=$id") { data ->
                 val person = data.optJSONArray("items")?.optJSONObject(0)
-                val codes = (person?.optJSONArray("module_codes") ?: JSONArray()).objects().map { it.toString() }
+                val codes = registeredModuleCodes(person)
                 status.text = moduleStatus(type, codes)
             }
         }
@@ -2982,6 +3308,7 @@ class MainActivity : Activity() {
     private fun rawFetch(path: String, method: String = "GET", json: String? = null, notFoundAsEmpty: Boolean = false): String? {
         val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method; connectTimeout = 12000; readTimeout = 15000
+            useCaches = false
             setRequestProperty(chatTokenHeader(), token)
             if (json != null) {
                 doOutput = true; setRequestProperty("Content-Type", "application/json")

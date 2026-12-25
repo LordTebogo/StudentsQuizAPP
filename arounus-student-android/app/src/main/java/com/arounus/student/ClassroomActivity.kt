@@ -136,6 +136,11 @@ class ClassroomActivity : Activity() {
         root.addView(button("Join with camera and microphone") { join(true) })
         root.addView(button("Join without camera or microphone") { join(false) })
         notice = label("").apply { setTextColor(accent) }; root.addView(notice)
+        if (initial.isNotBlank() && intent.getBooleanExtra("join_from_notification", false)) {
+            intent.removeExtra("join_from_notification")
+            // A notification opens this exact classroom without enabling the camera or microphone.
+            join(false)
+        }
     }
 
     private fun join(withMedia: Boolean) {

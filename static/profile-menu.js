@@ -1,5 +1,6 @@
 window.ArounusProfileMenu = {
-  signOut(role) {
+  async signOut(role) {
+    await window.ArounusNotifications?.signOut(role);
     for (const key of ['studentToken','lecturerToken','landlordToken','srcToken','activeRole']) sessionStorage.removeItem(key);
     location.replace(role === 'lecturer' ? '/?role=lecturer' : '/?role=learner');
   },

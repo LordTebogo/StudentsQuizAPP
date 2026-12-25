@@ -37,7 +37,7 @@ function urlBase64ToUint8Array(value) {
 }
 
 async function notificationConfig() {
-  const response = await fetch("/notifications/config");
+  const response = await fetch("/notifications/config", {cache:"no-store"});
   if (!response.ok) return { enabled: false };
   return response.json();
 }
@@ -56,9 +56,38 @@ function showNotificationHelp() {
   }, { once: true }), 0);
 }
 
-async function setupStudentPushNotifications() {
-  const studentToken = sessionStorage.getItem("studentToken");
-  if (!studentToken || !("Notification" in window) || !("PushManager" in window) || !("serviceWorker" in navigator)) return;
+function learningNotificationAccount() {
+  const active = sessionStorage.getItem("activeRole");
+  const role = location.pathname.startsWith("/lecturers") ? "lecturer" :
+    location.pathname.startsWith("/students") ? "student" :
+    active === "lecturer" ? "lecturer" : active === "student" ? "student" :
+    sessionStorage.getItem("studentToken") ? "student" : "lecturer";
+  const token = sessionStorage.getItem(role + "Token");
+  return token ? {role, token, header: role === "student" ? "X-Student-Token" : "X-Lecturer-Token"} : null;
+}
+
+window.ArounusNotifications = {
+  async signOut(role) {
+    const token = sessionStorage.getItem(role + "Token");
+    if (!token || !navigator.serviceWorker || !("PushManager" in window)) return;
+    try {
+      const registration = await navigator.serviceWorker.getRegistration();
+      const subscription = await registration?.pushManager.getSubscription();
+      if (!subscription) return;
+      await fetch("/" + role + "/notifications/subscribe", {
+        method:"DELETE", keepalive:true, headers: {"Content-Type":"application/json",
+          [role==="student"?"X-Student-Token":"X-Lecturer-Token"]:token},
+        body:JSON.stringify({endpoint:subscription.endpoint})
+      }).catch(()=>{});
+      await subscription.unsubscribe();
+    } catch (_) {}
+  }
+};
+
+async function setupLearningPushNotifications() {
+  const account = learningNotificationAccount();
+  if (!account || !("Notification" in window) || !("PushManager" in window) || !("serviceWorker" in navigator)) return;
+  const {role, token, header} = account;
 
   const config = await notificationConfig().catch(() => ({ enabled: false }));
   if (!config.enabled || !config.public_key) return;
@@ -76,6 +105,19 @@ async function setupStudentPushNotifications() {
 
   const registration = await navigator.serviceWorker.ready;
   let subscription = await registration.pushManager.getSubscription();
+  const saveSubscription = async value => {
+    const response = await fetch("/" + role + "/notifications/subscribe", {
+      method: "POST",
+      headers: {"Content-Type":"application/json", [header]:token},
+      body: JSON.stringify(value.toJSON()),
+    });
+    if (!response.ok) throw new Error("Could not save notification settings");
+  };
+  // A browser endpoint must always belong to the currently signed-in account.
+  if (subscription && Notification.permission === "granted") {
+    try { await saveSubscription(subscription); }
+    catch (_) { await subscription.unsubscribe().catch(()=>{}); subscription=null; }
+  }
   const paint = () => {
     if (Notification.permission === "denied") {
       button.textContent = "Alerts blocked";
@@ -100,9 +142,9 @@ async function setupStudentPushNotifications() {
     try {
       if (subscription) {
         if (!window.confirm("Turn off Arounus notifications on this device?")) return;
-        await fetch("/student/notifications/subscribe", {
+        await fetch("/" + role + "/notifications/subscribe", {
           method: "DELETE",
-          headers: { "Content-Type": "application/json", "X-Student-Token": studentToken },
+          headers: { "Content-Type": "application/json", [header]: token },
           body: JSON.stringify({ endpoint: subscription.endpoint }),
         });
         await subscription.unsubscribe();
@@ -114,14 +156,10 @@ async function setupStudentPushNotifications() {
           userVisibleOnly: true,
           applicationServerKey: urlBase64ToUint8Array(config.public_key),
         });
-        const response = await fetch("/student/notifications/subscribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Student-Token": studentToken },
-          body: JSON.stringify(newSubscription.toJSON()),
-        });
-        if (!response.ok) {
+        try { await saveSubscription(newSubscription); }
+        catch(error) {
           await newSubscription.unsubscribe();
-          throw new Error("Could not save notification settings");
+          throw error;
         }
         subscription = newSubscription;
       }
@@ -137,14 +175,14 @@ async function setupStudentPushNotifications() {
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", async () => {
     try {
-      const registration = await navigator.serviceWorker.register("/service-worker.js?v=18", { updateViaCache: "none" });
+      const registration = await navigator.serviceWorker.register("/service-worker.js?v=19", { updateViaCache: "none" });
       await registration.update();
       if (registration.waiting) registration.waiting.postMessage({ type: "SKIP_WAITING" });
     } catch (_) { /* The app remains usable without offline caching. */ }
   });
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (sessionStorage.getItem("nucleocampusCacheV18Reloaded")) return;
-    sessionStorage.setItem("nucleocampusCacheV18Reloaded", "true");
+    if (sessionStorage.getItem("nucleocampusCacheV19Reloaded")) return;
+    sessionStorage.setItem("nucleocampusCacheV19Reloaded", "true");
     window.location.reload();
   });
 }
@@ -183,7 +221,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
   }
-  setupStudentPushNotifications();
+  setupLearningPushNotifications().catch(()=>{});
 });
 
 window.matchMedia("(display-mode: standalone)").addEventListener("change", syncInstallButton);

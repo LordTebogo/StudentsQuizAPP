@@ -10,9 +10,11 @@ _database = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _database.close()
 os.environ["DATABASE_URL"] = "sqlite:///" + _database.name.replace("\\", "/")
 os.environ["SMTP_HOST"] = ""
+os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"] = ""
+os.environ["FIREBASE_SERVICE_ACCOUNT_FILE"] = ""
 from fastapi.testclient import TestClient
 import main
-from models import AndroidPushToken, DirectMessage, DirectMessageBlock, Landlord, Lecturer, MarketPushSubscription, PushSubscription, Student
+from models import Quiz, StudentModule, LiveClassroom, LecturerAndroidPushToken, AndroidPushToken, DirectMessage, DirectMessageBlock, Landlord, Lecturer, MarketPushSubscription, PushSubscription, Student
 
 
 class PushError(Exception):
@@ -65,6 +67,8 @@ class MarketNotificationsTest(unittest.TestCase):
         messaging = SimpleNamespace(
             Message=lambda **values: values,
             Notification=lambda **values: values,
+            AndroidConfig=lambda **values: values,
+            AndroidNotification=lambda **values: values,
             send=sender,
             UnregisteredError=type("UnregisteredError", (Exception,), {}),
         )
@@ -155,6 +159,73 @@ class MarketNotificationsTest(unittest.TestCase):
         with main.SessionLocal() as db:
             db.add(DirectMessageBlock(blocker_type='landlord',blocker_id=self.owner,blocked_type='landlord',blocked_id=self.other,created_at='2026-11-03'));db.commit()
         self.assertEqual(self.send().status_code,403);self.push.assert_not_called()
+
+
+    def test_learning_direct_messages_deliver_role_specific_links(self):
+        for role, recipient, sender_role, sender in [('student', self.student, 'lecturer', self.lecturer), ('lecturer', self.lecturer, 'student', self.student)]:
+            recipient_headers = {f'X-{role.title()}-Token': getattr(main, f'_issue_{role}_token')(recipient)}
+            sender_headers = {f'X-{sender_role.title()}-Token': getattr(main, f'_issue_{sender_role}_token')(sender)}
+            self.assertEqual(self.client.post(f'/{role}/notifications/subscribe', headers=recipient_headers, json=self.payload).status_code, 200)
+            self.push.reset_mock()
+            with patch.object(main, '_deliver_android_push') as android:
+                response = self.client.post(f'/{sender_role}/messages', headers=sender_headers, json={'recipient_type': role, 'recipient_id': recipient, 'content': 'Private content'})
+                self.assertEqual(response.status_code, 200, response.text)
+                expected = f'/{role}s/messages?message={response.json()["id"]}&peer_type={sender_role}&peer_id={sender}'
+                self.push.assert_called_once()
+                self.assertEqual(json.loads(self.push.call_args.kwargs['data'])['url'], expected)
+                self.assertEqual(android.call_args.args[4], expected)
+                self.assertNotIn('Private content', json.loads(self.push.call_args.kwargs['data'])['body'])
+
+    def test_quiz_and_live_notification_links_only_target_enrolled_students(self):
+        code = 'ARU-TEST-NOTIFICATION'
+        with main.SessionLocal() as db:
+            db.add(StudentModule(student_id=self.student, module_code=code))
+            quiz = Quiz(title='Test quiz', module_code=code, is_active=True, created_at='2026-11-03')
+            room = LiveClassroom(room_code='TESTNOTIFY'+str(self.student), lecturer_id=self.lecturer, module_code=code, created_at='2026-11-03')
+            db.add_all([quiz, room]); db.commit(); db.refresh(quiz); db.refresh(room)
+            quiz_id, room_code = quiz.id, room.room_code
+            with patch.object(main, '_notify_students_by_push') as notify:
+                main._notify_quiz_published(db, quiz)
+                notify.assert_called_once()
+                self.assertEqual(notify.call_args.args[1], [self.student])
+                self.assertEqual(notify.call_args.args[4], f'/students?module={code}&quiz={quiz_id}')
+                quiz.is_active = False
+                notify.reset_mock()
+                main._notify_quiz_published(db, quiz)
+                notify.assert_not_called()
+        with patch.object(main, '_notify_students_by_push') as notify:
+            main._notify_live_started(room_code, 'test-session')
+            notify.assert_called_once()
+            self.assertEqual(notify.call_args.args[1], [self.student])
+            self.assertEqual(notify.call_args.args[4], f'/live?room={room_code}&module={code}&tutor={self.lecturer}')
+
+    def test_group_notifications_exclude_sender_and_open_same_group(self):
+        with main.SessionLocal() as db:
+            group = main._create_chat_group(db, ('student', self.student), main.ChatGroupCreate(name='Learning group', members=[main.ChatGroupPerson(member_type='lecturer', member_id=self.lecturer)]))
+            group_id = group['id']
+            with patch.object(main, '_notify_students_by_push') as learners, patch.object(main, '_notify_lecturers_by_push') as tutors:
+                main._send_group_message(db, group_id, ('student', self.student), main.ChatGroupMessageCreate(content='Private group content'))
+                self.assertEqual(learners.call_args.args[1], [])
+                self.assertEqual(tutors.call_args.args[1], [self.lecturer])
+                self.assertEqual(tutors.call_args.args[4], f'/lecturers/messages?group={group_id}')
+                self.assertNotIn('Private group content', tutors.call_args.args[3])
+                learners.reset_mock(); tutors.reset_mock()
+                main._send_group_message(db, group_id, ('lecturer', self.lecturer), main.ChatGroupMessageCreate(content='Reply'))
+                self.assertEqual(tutors.call_args.args[1], [])
+                self.assertEqual(learners.call_args.args[1], [self.student])
+                self.assertEqual(learners.call_args.args[4], f'/students/messages?group={group_id}')
+
+    def test_tutor_device_registration_and_removal(self):
+        headers = {'X-Lecturer-Token': main._issue_lecturer_token(self.lecturer)}
+        path = '/lecturer/notifications/android'
+        payload = {'token': 'test-tutor-device-notification-token-12345'}
+        self.assertEqual(self.client.post(path, json=payload).status_code, 401)
+        self.assertEqual(self.client.post(path, headers=headers, json=payload).status_code, 200)
+        with main.SessionLocal() as db:
+            self.assertEqual(db.query(LecturerAndroidPushToken).filter_by(token=payload['token']).one().lecturer_id, self.lecturer)
+        self.assertEqual(self.client.request('DELETE', path, headers=headers, json=payload).status_code, 200)
+        with main.SessionLocal() as db:
+            self.assertIsNone(db.query(LecturerAndroidPushToken).filter_by(token=payload['token']).first())
 
 
 if __name__ == '__main__':

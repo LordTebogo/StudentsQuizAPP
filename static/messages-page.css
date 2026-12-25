@@ -98,3 +98,30 @@ body.messages-screen.arounus-interface {
   }
   .messages-card .chat-composer { padding-bottom: max(9px, env(safe-area-inset-bottom)); }
 }
+
+/* The Chats title is a clean header; Connect is the only gradient banner. */
+body.messages-screen.arounus-interface { background: #fff !important; }
+.messages-intro {
+  min-height: 0; isolation: auto; overflow: visible; border: 0;
+  background: transparent; color: #162239;
+  margin: 4px 0 12px; padding: 4px 5px;
+}
+.messages-intro h1 { color: #162239; font-size: clamp(1.45rem, 3vw, 1.85rem); line-height: 1.2; }
+.messages-intro-art { display: none; }
+.messages-card .arounus-chat.chat-connect {
+  height: clamp(420px, calc(100svh - 160px), 760px);
+  box-shadow: 0 12px 35px #1822390c;
+}
+@media (max-width: 1024px) {
+  .messages-card .arounus-chat.chat-connect {
+    height: clamp(380px, calc(100svh - 142px), 820px);
+  }
+  .messages-page:has(.chat-connect.chat-is-open) { width: 100%; min-height: 0; padding: 0; }
+  .messages-page:has(.chat-connect.chat-is-open) > :is(.top, .messages-intro),
+  .messages-page:has(.chat-connect.chat-is-open) .chat-broadcast,
+  .messages-page:has(.chat-connect.chat-is-open) ~ .site-footer { display: none; }
+  .messages-card .arounus-chat.chat-connect.chat-is-open {
+    height: 100dvh; min-height: 0; border: 0; border-radius: 0; box-shadow: none;
+  }
+  .messages-card .chat-composer { padding-bottom: max(9px, env(safe-area-inset-bottom)); }
+}

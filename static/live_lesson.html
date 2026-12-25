@@ -12,7 +12,7 @@
 @media(max-width:640px){.prejoin-grid{grid-template-columns:1fr}}
 </style><link rel="stylesheet" href="/static/live-session.css"><link rel="stylesheet" href="/static/ui.css?v=2"><script src="/static/app-traffic.js?v=1" defer></script>
 <link rel="stylesheet" href="/static/site-footer.css?v=2">
-<link rel="stylesheet" href="/static/chat-ui.css?v=5"><script src="/static/chat-ui.js?v=7"></script><link rel="stylesheet" href="/static/light.css?v=5">
+<link rel="stylesheet" href="/static/chat-ui.css?v=7"><script src="/static/chat-ui.js?v=8"></script><link rel="stylesheet" href="/static/light.css?v=5">
 <link rel="stylesheet" href="/static/arounus-interface.css?v=1">
 <script src="/static/arounus-interface.js?v=1" defer></script>
 <link rel="stylesheet" href="/static/live-entry.css?v=1"></head><body class="arounus-interface"><script src="/static/live-invite.js?v=3"></script><link rel="stylesheet" href="/static/module-live.css"><main class="live-shell"><header class="top"><div class="brand-group"><img class="brand-logo" src="/branding/logo" alt=""><div class="brand-text"><div class="brand">Aroun<span>us</span></div><div class="brand-tagline">Live classroom</div></div></div><nav><a id="backLink" href="/">My workspace</a><a href="/">Home</a></nav></header>
@@ -1489,7 +1489,7 @@ $('leaveCall').onclick = async () => {
   } finally { button.disabled = false; }
 };
 document.addEventListener('click',async event=>{const link=event.target.closest?.('a[href]');if(!link||link.id==='recordingDownload'||link.hasAttribute('download')||(!sessionRecorder&&!recordingStopPromise&&!recordingNeedsConfirmation))return;event.preventDefault();if(await readyToLeaveRecording())location.href=link.href},true);
-</script><script src="/static/live-classroom-entry.js?v=4"></script><script>initLiveClassroomEntry();</script><script src="/static/pwa.js?v=18"></script><script>
+</script><script src="/static/live-classroom-entry.js?v=4"></script><script>initLiveClassroomEntry();</script><script src="/static/pwa.js?v=19"></script><script>
 (() => {
   const panel = document.getElementById('prejoinPanel');
   if (!panel) return;

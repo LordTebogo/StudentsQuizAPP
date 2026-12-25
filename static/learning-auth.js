@@ -207,6 +207,15 @@
     }
 
     function storeSession(kind, result) {
+      const requested = new URLSearchParams(location.search).get('next');
+      const allowed = kind === 'learner' ? ['/students','/students/messages','/live'] : ['/lecturers','/lecturers/messages','/live'];
+      let next = '';
+      if (requested) {
+        try {
+          const destination = new URL(requested, location.origin);
+          if (destination.origin === location.origin && allowed.includes(destination.pathname)) next = destination.pathname + destination.search;
+        } catch (_) {}
+      }
       sessionStorage.removeItem('studentToken');
       sessionStorage.removeItem('lecturerToken');
       sessionStorage.removeItem('landlordToken');
@@ -215,11 +224,11 @@
         sessionStorage.setItem('studentToken', result.token);
         sessionStorage.setItem('activeRole', 'student');
         const dest = (window.NucleoLiveInvite && NucleoLiveInvite.postLoginUrl) ? NucleoLiveInvite.postLoginUrl(location) : '/students';
-        location.href = dest;
+        location.href = next || dest;
       } else if (kind === 'lecturer') {
         sessionStorage.setItem('lecturerToken', result.token);
         sessionStorage.setItem('activeRole', 'lecturer');
-        location.href = '/lecturers';
+        location.href = next || '/lecturers';
       }
     }
 
