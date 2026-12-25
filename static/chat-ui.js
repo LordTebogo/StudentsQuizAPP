@@ -64,7 +64,7 @@
   function photoEditor(host, changed) {
     const sides = ['Left', 'Top', 'Right', 'Bottom'];
     host.innerHTML = '<canvas class="chat-photo-preview" aria-label="Edited photo preview"></canvas>' +
-      '<div class="chat-edit-actions"><button type="button" data-rotate>Rotate 90�</button>' +
+      '<div class="chat-edit-actions"><button type="button" data-rotate>Rotate 90\u00b0</button>' +
       '<button type="button" data-reset>Reset</button></div><div class="chat-crop-controls">' +
       sides.map(side => '<label><span>' + side + ' <output>0%</output></span>' +
         '<input type="range" min="0" max="90" value="0" aria-label="Crop ' + side.toLowerCase() + '"></label>').join('') + '</div>';
@@ -800,7 +800,7 @@
                  <span class="chat-sr-only">. Open attachment</span></button>`
             : `<p>${esc(m.content)}</p>`}
           <div class="chat-meta">
-            ${m.is_anonymous ? '<span>Anonymous �</span>' : ''}
+            ${m.is_anonymous ? '<span>Anonymous \u00b7</span>' : ''}
             <time datetime="${esc(m.created_at)}">${esc(date(m.created_at))}</time>
             ${m.is_outgoing ? `<span class="chat-delivery" role="img" data-state="${state}" aria-label="${state}" title="${state}">${icon(symbol)}</span>` : ''}
           </div>
@@ -843,7 +843,7 @@
       selected = key;
       host.classList.add('chat-is-open');
       drawList();
-      const status = t.review ? 'Conversation review' : [roleName(t.type), ...(t.module_codes || [])].join(' � ');
+      const status = t.review ? 'Conversation review' : [roleName(t.type), ...(t.module_codes || [])].join(' \u00b7 ');
       pane.innerHTML = `
         <header class="chat-header">
           <button class="chat-back" type="button" aria-label="Back to conversations">${icon('back')}</button>
@@ -1014,7 +1014,7 @@ window.ArounusChat.installWorkspace = role => {
     async function loadGroups(){
       try{
         const data=await request(path('chat-groups'));groupList.replaceChildren();
-        for(const group of (data.items||[]).sort((a,b)=>Number(chat.isPinned('group',b.id))-Number(chat.isPinned('group',a.id))||(Date.parse(b.latest_created_at)||0)-(Date.parse(a.latest_created_at)||0)||a.name.localeCompare(b.name))){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=group.name+' � '+group.member_count+' members';btn.onclick=()=>openGroup(group.id);groupList.append(btn)}
+        for(const group of (data.items||[]).sort((a,b)=>Number(chat.isPinned('group',b.id))-Number(chat.isPinned('group',a.id))||(Date.parse(b.latest_created_at)||0)-(Date.parse(a.latest_created_at)||0)||a.name.localeCompare(b.name))){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=group.name+' \u00b7 '+group.member_count+' members';btn.onclick=()=>openGroup(group.id);groupList.append(btn)}
         if(!data.items?.length)groupList.textContent='No groups yet.';
       }catch(error){groupList.textContent=error.message}
     }
@@ -1031,7 +1031,7 @@ window.ArounusChat.installWorkspace = role => {
           matches.replaceChildren();for(const person of rows){if(moduleCode&&!(person.module_codes||[]).some(code=>String(code).toUpperCase()===moduleCode.toUpperCase()))continue;
             const key=person.type+':'+person.id,already=existingKeys.has(key),label=document.createElement('label'),box=document.createElement('input');
             label.style.cssText='display:flex;align-items:center;gap:10px;padding:10px;border-bottom:1px solid var(--line,#ddd)';box.type='checkbox';box.style.width='auto';box.disabled=already;box.checked=already||picked.has(key);box.onchange=()=>{if(box.checked)picked.set(key,{member_type:person.type,member_id:person.id});else picked.delete(key);count()};
-            label.append(box,document.createTextNode(person.full_name+' � '+roleName(person.type)+(already?' � Already in group':'')));matches.append(label);
+            label.append(box,document.createTextNode(person.full_name+' \u00b7 '+roleName(person.type)+(already?' \u00b7 Already in group':'')));matches.append(label);
           }if(!matches.children.length)matches.textContent='No registered people matched this search.';
         }catch(error){if(revision===serial)matches.textContent=error.message}}
         input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(load,250)});

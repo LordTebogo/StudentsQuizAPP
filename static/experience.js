@@ -260,7 +260,7 @@
     const stylesheet = document.createElement('link');
     stylesheet.rel = 'stylesheet'; stylesheet.href = '/static/chat-ui.css?v=8';
     document.head.appendChild(stylesheet);
-    const core = document.createElement('script'); core.src = '/static/chat-ui.js?v=11';
+    const core = document.createElement('script'); core.src = '/static/chat-ui.js?v=12';
     core.onload = () => { const script = document.createElement('script'); script.src = messagingScript + '?v=2'; document.body.appendChild(script); };
     document.body.appendChild(core);
   }
