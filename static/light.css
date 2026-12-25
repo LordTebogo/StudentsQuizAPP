@@ -69,8 +69,8 @@ body.nucleocampus-ui .kicker { color: var(--cyan); }
 body.nucleocampus-ui .brand-tagline { color: var(--text-muted); }
 .nav-more { background: transparent !important; }
 
-.card,
-body.nucleocampus-ui .card,
+.card:not(#androidAppCard),
+body.nucleocampus-ui .card:not(#androidAppCard),
 .role-card,
 body.nucleocampus-ui .role-card,
 .entry-shell,

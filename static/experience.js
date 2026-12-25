@@ -39,7 +39,7 @@
   if (!document.querySelector('link[href^="/static/light.css"]')) {
     const lightStyles = document.createElement('link');
     lightStyles.rel = 'stylesheet';
-    lightStyles.href = '/static/light.css?v=4';
+    lightStyles.href = '/static/light.css?v=5';
     document.head.appendChild(lightStyles);
   }
   const sharedStyles = document.querySelector('link[href^="/static/ui.css"]');
