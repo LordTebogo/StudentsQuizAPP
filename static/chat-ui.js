@@ -810,7 +810,7 @@
     function renderComposer(t, draft) {
       if (!canReply(t)) {
         const text = t.review ? 'This conversation is available for review.' :
-          t.id == null ? 'This sender's identity is private. Personal replies are unavailable.' :
+          t.id == null ? "This sender's identity is private. Personal replies are unavailable." :
           'Replies are unavailable for this contact.';
         return `<p class="chat-read-only">${text}</p>`;
       }

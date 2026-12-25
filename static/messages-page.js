@@ -23,8 +23,14 @@
   };
   const install = () => {
     const start = window.ArounusChat?.installWorkspace;
-    if (typeof start !== 'function') { showStartError(); return; }
-    try { start(role); } catch (_) { showStartError(); }
+    if (typeof start !== 'function') {
+      console.error('Arounus chat script did not load.');
+      showStartError(); return;
+    }
+    try { start(role); } catch (error) {
+      console.error('Arounus chat startup failed:', error);
+      showStartError();
+    }
   };
   if (window.ArounusChat) install();
   else window.addEventListener('load', install, {once:true});
