@@ -242,7 +242,7 @@ class MainActivity : Activity() {
             if (groupId != null) {
                 request("/${chatRolePath()}/chat-groups/$groupId") { data ->
                     val group = data.optJSONObject("group") ?: return@request
-                    showGroupThread(groupId, group.optString("name", "Group chat"), group.optBoolean("is_admin"))
+                    showGroupThread(groupId, group.optString("name", "Group chat"))
                 }
                 return
             }
@@ -660,7 +660,7 @@ class MainActivity : Activity() {
         val active = when {
             key.startsWith("lesson") -> "Lessons"
             key.startsWith("module") || key.startsWith("quiz") -> "Modules"
-            key == "messages" || key == "contacts" || key.startsWith("conversation") -> "Messages"
+            key == "messages" || key == "contacts" || key.startsWith("conversation") || key.startsWith("group:") || key.startsWith("group-settings:") || key.startsWith("chat-group") -> "Messages"
             else -> "Overview"
         }
         navTabs.forEach { (label, tab) ->
@@ -780,6 +780,7 @@ class MainActivity : Activity() {
         menuIcon.setOnClickListener { openDrawer() }
         menuIcon.visibility = View.VISIBLE
         searchIcon.text = "\u2315"
+        searchIcon.textSize = 29f
         searchIcon.contentDescription = "Search modules and topics"
         searchIcon.setOnClickListener { showSearch() }
         searchIcon.visibility = if (accountType == "lecturer") View.INVISIBLE else View.VISIBLE
@@ -2441,7 +2442,7 @@ class MainActivity : Activity() {
                     })
                 }
                 val row = chatRow {
-                    if (contact.type == "group") showGroupThread(contact.id, name, contact.groupAdmin)
+                    if (contact.type == "group") showGroupThread(contact.id, name)
                     else showConversation(contact.type, contact.id, name, contact.anonymousId, contact.modules)
                 }
                 row.addView(chatAvatar(name), LinearLayout.LayoutParams(dp(52), dp(52)))
@@ -2645,7 +2646,6 @@ class MainActivity : Activity() {
     private fun showChatGroups() {
         enterRoute("chat-groups") { showChatGroups() }
         heading("Group chats")
-        line("Group creators are group admins. They can rename the group, manage members, and delete it.")
         button("Create group") { showGroupBuilder() }
         val groupList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(groupList, margin(10, 0))
@@ -2662,7 +2662,7 @@ class MainActivity : Activity() {
                 val id = group.optInt("id"); val name = group.optString("name", "Group chat")
                 val detail = "${group.optInt("member_count")} members"
                 chatContact(name, (if (id in pinned) "Pinned · " else "") + group.optString("latest_message").ifBlank { detail }, groupList) {
-                    showGroupThread(id, name, group.optBoolean("is_admin"))
+                    showGroupThread(id, name)
                 }
             }
         }
@@ -2715,38 +2715,111 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun manageChatGroup(groupId: Int, groupName: String) {
-        AlertDialog.Builder(this).setTitle("Manage $groupName").setItems(arrayOf("Rename group", "Add member", "Remove member", "Delete group", "Cancel")) { dialog, which ->
-            when (which) {
-                0 -> {
-                    val input = EditText(this).apply { setText(groupName); setSingleLine(true) }
-                    AlertDialog.Builder(this).setTitle("Rename group").setView(input).setNegativeButton("Cancel", null)
-                        .setPositiveButton("Save") { _, _ -> request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("name", input.text.toString().trim())) { showChatGroups() } }.show()
-                }
-                1 -> request("/${chatRolePath()}/chat-groups/$groupId") { data ->
-                    val code = data.optJSONObject("group")?.optString("module_code").orEmpty()
-                    selectGroupMember("Add member", code) { person ->
-                        request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("add_members", JSONArray().put(person))) { showChatGroups() }
-                    }
-                }
-                2 -> request("/${chatRolePath()}/chat-groups/$groupId") { data ->
-                    val members = data.optJSONArray("members") ?: JSONArray()
-                    val removable = (0 until members.length()).mapNotNull { members.optJSONObject(it) }.filter { it.optString("type") != "admin" && !it.optBoolean("is_admin") }
-                    if (removable.isEmpty()) { message("There are no removable members."); return@request }
-                    val labels = removable.map { it.optString("name") }.toTypedArray()
-                    AlertDialog.Builder(this).setTitle("Remove a member").setItems(labels) { _, selected ->
-                        val person = removable[selected]
-                        request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("remove_members", JSONArray().put(JSONObject().put("member_type", person.optString("type")).put("member_id", person.optInt("id"))))) { showChatGroups() }
-                    }.setNegativeButton("Cancel", null).show()
-                }
-                3 -> AlertDialog.Builder(this).setTitle("Delete group?").setMessage("This removes the group and its messages for every member.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> request("/${chatRolePath()}/chat-groups/$groupId", "DELETE") { showChatGroups() } }.show()
-                else -> dialog.dismiss()
-            }
-        }.show()
+    private fun exitGroupConversation(groupId: Int) {
+        chatDrafts.remove("group:$groupId")
+        routeHistory.removeAll { it.key == "group:$groupId" || it.key == "group-settings:$groupId" || it.key == "messages" }
+        val previousRestore = restoringRoute
+        restoringRoute = true
+        try { showMessages() } finally { restoringRoute = previousRestore }
     }
 
-    private fun selectGroupMember(title: String, moduleCode: String = "", selected: (JSONObject) -> Unit) {
+    private fun showGroupSettings(groupId: Int, groupName: String) {
+        enterRoute("group-settings:$groupId") { showGroupSettings(groupId, groupName) }
+        heading("Group settings")
+        menuIcon.text = "<"; menuIcon.contentDescription = "Back to group chat"
+        menuIcon.setOnClickListener { handleBack() }
+        searchIcon.visibility = View.INVISIBLE
+        bottomBar.visibility = View.GONE
+        pageScroll.setBackgroundColor(Color.WHITE)
+        val path = "/${chatRolePath()}/chat-groups/$groupId"
+        val loading = text("Loading group settings...", 14f, chatMuted).apply { gravity = Gravity.CENTER; setPadding(0, dp(32), 0, dp(16)) }
+        body.addView(loading)
+        request(path, onFailure = { loading.text = "Group settings could not load." }) { detail ->
+            val group = detail.optJSONObject("group") ?: return@request
+            val groupTitle = group.optString("name", groupName)
+            val members = detail.optJSONArray("members").objects()
+            val isAdmin = group.optBoolean("is_admin")
+            val moduleCode = group.optString("module_code")
+            val memberCount = group.optInt("member_count", members.size)
+            body.removeAllViews()
+            val identity = card().apply { gravity = Gravity.CENTER_HORIZONTAL; background = shape(chatSurface, 22, chatLine) }
+            identity.addView(chatAvatar(groupTitle), LinearLayout.LayoutParams(dp(68), dp(68)))
+            identity.addView(text(groupTitle, 23f, ink, true).apply { gravity = Gravity.CENTER }, margin(12, 4))
+            val summary = (listOf("$memberCount ${if (memberCount == 1) "member" else "members"}") + listOfNotNull(moduleCode.takeIf { it.isNotBlank() })).joinToString(" \u00b7 ")
+            identity.addView(text(summary, 13f, chatMuted).apply { gravity = Gravity.CENTER; setSingleLine(true); ellipsize = TextUtils.TruncateAt.END; contentDescription = summary })
+            fun reload() { showGroupSettings(groupId, groupTitle) }
+            fun update(payload: JSONObject) { request(path, "PATCH", payload) { reload() } }
+            fun settingButton(container: LinearLayout, label: String, destructive: Boolean = false, action: () -> Unit) {
+                val color = if (destructive) Color.rgb(163, 37, 60) else ink
+                container.addView(text(label, 15f, color, true).apply {
+                    gravity = Gravity.CENTER_VERTICAL; minHeight = dp(50); setPadding(dp(14), dp(12), dp(14), dp(12))
+                    background = shape(if (destructive) Color.rgb(255, 241, 243) else Color.WHITE, 15, if (destructive) Color.rgb(240, 205, 212) else chatLine)
+                    isFocusable = true; setOnClickListener { action() }
+                }, margin(5, 2))
+            }
+            if (isAdmin) {
+                body.addView(text("Group management", 16f, ink, true), margin(19, 4))
+                settingButton(body, "Rename group") {
+                    val input = EditText(this).apply { setText(groupTitle); setSingleLine(true); selectAll() }
+                    val dialog = AlertDialog.Builder(this).setTitle("Rename group").setView(input).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Save", null).create()
+                    dialog.setOnShowListener {
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                            val clean = input.text.toString().trim()
+                            if (clean.isBlank()) input.error = "Enter a group name"
+                            else { dialog.dismiss(); if (clean != groupTitle) update(JSONObject().put("name", clean)) }
+                        }
+                    }
+                    dialog.show()
+                }
+                settingButton(body, "Add members") {
+                    val existing = members.map { "${it.optString("type")}:${it.optInt("id")}" }.toSet()
+                    selectGroupMembers("Add members", moduleCode, existing) { people -> update(JSONObject().put("add_members", people)) }
+                }
+            }
+            body.addView(text("Members", 16f, ink, true), margin(19, 4))
+            val memberList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = shape(Color.WHITE, 18, chatLine); setPadding(dp(10), dp(4), dp(10), dp(4)) }
+            body.addView(memberList, margin(4, 6))
+            for ((index, member) in members.withIndex()) {
+                if (index > 0) memberList.addView(View(this).apply { setBackgroundColor(chatLine) }, LinearLayout.LayoutParams(-1, dp(1)))
+                val memberName = member.optString("name", "Group member")
+                val memberType = member.optString("type")
+                val memberAdmin = member.optBoolean("is_admin")
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(9), 0, dp(9)) }
+                row.addView(chatAvatar(memberName), LinearLayout.LayoutParams(dp(42), dp(42)))
+                val label = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, dp(6), 0) }
+                label.addView(text(memberName, 15f, ink, true))
+                label.addView(text(when (memberType) { "lecturer" -> "Tutor"; "admin" -> "Administrator"; else -> "Learner" }, 12f, chatMuted))
+                row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
+                if (memberAdmin) row.addView(text("Admin", 12f, Color.rgb(12, 111, 92), true).apply { setPadding(dp(9), dp(5), dp(9), dp(5)); background = shape(chatLime, 12) })
+                else if (isAdmin && memberType != "admin") row.addView(text("Remove", 12f, Color.rgb(163, 37, 60), true).apply {
+                    gravity = Gravity.CENTER; minHeight = dp(44); setPadding(dp(9), dp(5), dp(9), dp(5)); isFocusable = true
+                    contentDescription = "Remove $memberName"
+                    setOnClickListener {
+                        AlertDialog.Builder(this@MainActivity).setTitle("Remove $memberName?").setMessage("This person will no longer receive messages from $groupTitle.")
+                            .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
+                                update(JSONObject().put("remove_members", JSONArray().put(JSONObject().put("member_type", memberType).put("member_id", member.optInt("id")))))
+                            }.show()
+                    }
+                })
+                memberList.addView(row, LinearLayout.LayoutParams(-1, -2))
+            }
+            if (members.isEmpty()) memberList.addView(text("No members to display", 14f, chatMuted), margin(8, 8))
+            if (group.optBoolean("is_member")) settingButton(body, "Leave group", true) {
+                AlertDialog.Builder(this).setTitle("Leave $groupTitle?")
+                    .setMessage("You will stop receiving group messages. Another member becomes admin if needed; the group closes if you are the last member.")
+                    .setNegativeButton("Stay", null).setPositiveButton("Leave") { _, _ ->
+                        request("$path/leave", "POST") { exitGroupConversation(groupId) }
+                    }.show()
+            }
+            if (isAdmin) settingButton(body, "Delete group", true) {
+                AlertDialog.Builder(this).setTitle("Delete group?").setMessage("This removes the group and its messages for every member.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ -> request(path, "DELETE") { exitGroupConversation(groupId) } }.show()
+            }
+        }
+    }
+
+    private fun selectGroupMembers(title: String, moduleCode: String = "", existing: Set<String> = emptySet(), selected: (JSONArray) -> Unit) {
         val moduleFilter = moduleCode.trim().uppercase(Locale.ROOT)
         val input = EditText(this).apply { hint = if (moduleFilter.isBlank()) "Search a name or module code" else "Search members of $moduleFilter"; setSingleLine(true) }
         AlertDialog.Builder(this).setTitle(title).setView(input).setNegativeButton("Cancel", null)
@@ -2755,87 +2828,30 @@ class MainActivity : Activity() {
                 if (query.length < 2) { message("Enter a name or module code."); return@setPositiveButton }
                 request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
                     val items = (data.optJSONArray("items") ?: JSONArray()).objects().filter { person ->
-                        moduleFilter.isBlank() || registeredModuleCodes(person).any { it.equals(moduleFilter, ignoreCase = true) }
+                        "${person.optString("type")}:${person.optInt("id")}" !in existing &&
+                            (moduleFilter.isBlank() || registeredModuleCodes(person).any { it.equals(moduleFilter, ignoreCase = true) })
                     }
-                    if (items.isEmpty()) { message("No registered members matched this search and module."); return@request }
-                    val people = items
-                    AlertDialog.Builder(this).setTitle("Choose a member").setItems(people.map { it.optString("full_name") + " · " + it.optString("type") }.toTypedArray()) { _, index ->
-                        val person = people[index]
-                        selected(JSONObject().put("member_type", person.optString("type")).put("member_id", person.optInt("id")))
-                    }.show()
+                    if (items.isEmpty()) { message("No additional registered members matched this search and module."); return@request }
+                    val people = items.distinctBy { "${it.optString("type")}:${it.optInt("id")}" }
+                    val checked = BooleanArray(people.size)
+                    val labels = people.map { it.optString("full_name") + " \u00b7 " + (if (it.optString("type") == "lecturer") "Tutor" else "Learner") }.toTypedArray()
+                    val picker = AlertDialog.Builder(this).setTitle("Choose members").setMultiChoiceItems(labels, checked) { _, index, value -> checked[index] = value }
+                        .setNegativeButton("Cancel", null).setPositiveButton("Add selected", null).create()
+                    picker.setOnShowListener {
+                        picker.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                            val chosen = JSONArray()
+                            people.forEachIndexed { index, person -> if (checked[index]) chosen.put(JSONObject().put("member_type", person.optString("type")).put("member_id", person.optInt("id"))) }
+                            if (chosen.length() == 0) Toast.makeText(this, "Choose at least one member.", Toast.LENGTH_SHORT).show()
+                            else { picker.dismiss(); selected(chosen) }
+                        }
+                    }
+                    picker.show()
                 }
             }.show()
     }
 
 
-    private fun showGroupThread(id: Int, name: String, isAdmin: Boolean) {
-        enterRoute("group:$id") { showGroupThread(id, name, isAdmin) }
-        heading(name)
-        if (isAdmin) secondaryButton("Manage group") { manageChatGroup(id, name) }
-        secondaryButton("Leave group") {
-            AlertDialog.Builder(this).setTitle("Leave $name?")
-                .setMessage("You will stop receiving group messages. Another member becomes admin if you are the last admin; the group closes if you are the last member.")
-                .setNegativeButton("Stay", null)
-                .setPositiveButton("Leave") { _, _ ->
-                    request("/${chatRolePath()}/chat-groups/$id/leave", "POST") { showChatGroups() }
-                }.show()
-        }
-        val version = screenVersion
-        val role = chatRolePath()
-        val log = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(log)
-        val input = field("Message the group")
-        var revision = ""
-        var syncing = false
-        var sending = false
-        var generation = 0L
-        fun syncGroup() {
-            if (version != screenVersion || isDestroyed || !chatForeground || offlineSession || token.isBlank() || syncing || sending) return
-            syncing = true
-            val requested = revision
-            val started = generation
-            thread {
-                val data = runCatching { refreshSessionIfNeeded(); rawFetch("/$role/chat-groups/$id/sync?revision=${Uri.encode(requested)}", notFoundAsEmpty = true) }.getOrNull()
-                runOnUiThread {
-                    if (version != screenVersion || isDestroyed) return@runOnUiThread
-                    syncing = false
-                    if (data == "[]") { showChatGroups(); return@runOnUiThread }
-                    if (started != generation || data == null) return@runOnUiThread
-                    val result = runCatching { JSONObject(data) }.getOrNull() ?: return@runOnUiThread
-                    revision = result.optString("revision")
-                    if (result.optBoolean("changed")) {
-                        val scroll = pageScroll.scrollY
-                        val nearEnd = log.bottom - (scroll + pageScroll.height) < dp(90)
-                        log.removeAllViews()
-                        val items = result.optJSONArray("items").objects()
-                        if (items.isEmpty()) log.addView(text("Start your group conversation", 14f, muted), margin(14, 14))
-                        for (item in items) {
-                            val bubble = card(log)
-                            bubble.addView(text(item.optString("sender_name"), 13f, cyan, true))
-                            bubble.addView(text(item.optString("content"), 16f, ink))
-                            bubble.addView(text(item.optString("created_at").take(16), 11f, muted))
-                        }
-                        pageScroll.post { if (version == screenVersion) pageScroll.scrollTo(0, if (nearEnd) log.bottom else scroll) }
-                    }
-                }
-            }
-        }
-        button("Send") {
-            val value = input.text.toString().trim()
-            if (value.isNotBlank() && !sending) {
-                sending = true; generation++; input.setText("")
-                request("/$role/chat-groups/$id/messages", "POST", JSONObject().put("content", value), onFailure = {
-                    sending = false; if (input.text.isBlank()) input.setText(value)
-                }) { sending = false; generation++; revision = ""; syncGroup() }
-            }
-        }
-        secondaryButton("Refresh messages") { revision = ""; syncGroup() }
-        fun pollGroup() {
-            if (version != screenVersion || isDestroyed) return
-            syncGroup(); sessionHandler.postDelayed({ pollGroup() }, 2500L)
-        }
-        pollGroup()
-    }
+    private fun showGroupThread(id: Int, name: String) = showConversation("group", id, name)
 
     private fun studyChip(container: LinearLayout, label: String, action: () -> Unit) {
         val chip = text(label, 13f, ink, true).apply {
@@ -3015,7 +3031,8 @@ class MainActivity : Activity() {
     }
 
     private fun showConversation(type: String, id: Int, name: String, anonymousId: Int? = null, moduleCodes: List<String>? = null) {
-        val key = "conversation:$type:$id:${anonymousId ?: 0}"
+        val isGroup = type == "group"
+        val key = if (isGroup) "group:$id" else "conversation:$type:$id:${anonymousId ?: 0}"
         enterRoute(key) { showConversation(type, id, name, anonymousId, moduleCodes) }
         heading(name)
         if (anonymousId == null && (type == "student" || type == "lecturer")) {
@@ -3038,7 +3055,33 @@ class MainActivity : Activity() {
         menuIcon.text = "‹"
         menuIcon.contentDescription = "Back to chats"
         menuIcon.setOnClickListener { handleBack() }
-        searchIcon.visibility = View.INVISIBLE
+        var conversationName = name
+        var lastGroupInfoRefresh = 0L
+        var groupInfoLoading = false
+        fun refreshGroupInfo() {
+            if (!isGroup || groupInfoLoading || !chatForeground || offlineSession || token.isBlank() || version != screenVersion) return
+            groupInfoLoading = true
+            lastGroupInfoRefresh = System.currentTimeMillis()
+            learnerFetch("/${chatRolePath()}/chat-groups/$id") { data ->
+                groupInfoLoading = false
+                val group = data?.optJSONObject("group") ?: return@learnerFetch
+                conversationName = group.optString("name", name)
+                pageTitle.text = conversationName
+                val count = group.optInt("member_count")
+                val code = group.optString("module_code")
+                val summary = "$count ${if (count == 1) "member" else "members"}" + if (code.isNotBlank()) " \u00b7 $code" else ""
+                pageSubtitle.text = summary
+                pageSubtitle.contentDescription = summary
+            }
+        }
+        if (isGroup) {
+            pageSubtitle.text = "Group chat"; pageSubtitle.textSize = 12f; pageSubtitle.setTextColor(muted)
+            pageSubtitle.setTypeface(null, Typeface.NORMAL)
+            searchIcon.text = "\u2699"; searchIcon.textSize = 24f
+            searchIcon.contentDescription = "Group settings"; searchIcon.visibility = View.VISIBLE
+            searchIcon.setOnClickListener { showGroupSettings(id, conversationName) }
+            refreshGroupInfo()
+        } else searchIcon.visibility = View.INVISIBLE
         bottomBar.visibility = View.GONE
         pageScroll.setBackgroundColor(Color.WHITE)
         val rolePath = chatRolePath()
@@ -3055,7 +3098,7 @@ class MainActivity : Activity() {
         var currentMediaIds = emptySet<String>()
         lateinit var renderMessages: (Boolean) -> Unit
         lateinit var syncConversation: () -> Unit
-        if (anonymousId == null && type in setOf("student", "lecturer", "landlord", "admin")) {
+        if (anonymousId == null && type in setOf("student", "lecturer", "landlord", "admin", "group")) {
             chatComposer.background = shape(chatSurface, 18, chatLine)
             chatComposer.visibility = View.VISIBLE
             chatComposer.orientation = LinearLayout.VERTICAL
@@ -3095,9 +3138,10 @@ class MainActivity : Activity() {
                         Toast.makeText(this, "Connect to Arounus to send a message.", Toast.LENGTH_SHORT).show()
                         return@chatAction
                     }
-                    val anonymousValue = anonymous.isChecked
-                    val payload = JSONObject().put("recipient_type", type).put("recipient_id", id)
-                        .put("content", value).put("is_anonymous", anonymousValue)
+                    val anonymousValue = !isGroup && anonymous.isChecked
+                    val payload = JSONObject().put("content", value)
+                    if (!isGroup) payload.put("recipient_type", type).put("recipient_id", id).put("is_anonymous", anonymousValue)
+                    val sendPath = if (isGroup) "/$rolePath/chat-groups/$id/messages" else "/$rolePath/messages"
                     val local = JSONObject().put("content", value).put("is_outgoing", true)
                         .put("created_at", java.time.Instant.now().toString()).put("pending", true)
                     pendingMessages.removeAll { it.optBoolean("failed") && it.optString("content") == value }
@@ -3107,7 +3151,7 @@ class MainActivity : Activity() {
                     thread {
                         val result = runCatching {
                             refreshSessionIfNeeded()
-                            rawFetch("/$rolePath/messages", "POST", payload.toString())?.let { JSONObject(it) }
+                            rawFetch(sendPath, "POST", payload.toString())?.let { JSONObject(it) }
                         }.getOrNull()
                         runOnUiThread {
                             if (version != screenVersion || isDestroyed) {
@@ -3130,18 +3174,20 @@ class MainActivity : Activity() {
                 }
             }.apply { contentDescription = "Send message" }
             textRow.addView(send, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-            val sent = { if (version == screenVersion) { remember(); revision = ""; syncConversation() } }
-            val tools = LinearLayout(this).apply { setPadding(0, dp(7), 0, 0) }
-            fun addAttachment(label: String, action: () -> Unit) {
-                val margin = if (tools.childCount == 0) 0 else dp(6)
-                tools.addView(chatAction(label, 13f, action),
-                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = margin })
+            if (!isGroup) {
+                val sent = { if (version == screenVersion) { remember(); revision = ""; syncConversation() } }
+                val tools = LinearLayout(this).apply { setPadding(0, dp(7), 0, 0) }
+                fun addAttachment(label: String, action: () -> Unit) {
+                    val margin = if (tools.childCount == 0) 0 else dp(6)
+                    tools.addView(chatAction(label, 13f, action),
+                        LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = margin })
+                }
+                addAttachment("Voice note") { chatMedia.record(type, id, anonymous.isChecked, sent) }
+                addAttachment("Video") { chatMedia.pickVideo(type, id, anonymous.isChecked, sent) }
+                addAttachment("Photo") { chatMedia.pickPhoto(type, id, anonymous.isChecked, sent) }
+                chatComposer.addView(tools)
+                if (accountType == "student") chatComposer.addView(anonymous)
             }
-            addAttachment("Voice note") { chatMedia.record(type, id, anonymous.isChecked, sent) }
-            addAttachment("Video") { chatMedia.pickVideo(type, id, anonymous.isChecked, sent) }
-            addAttachment("Photo") { chatMedia.pickPhoto(type, id, anonymous.isChecked, sent) }
-            chatComposer.addView(tools)
-            if (accountType == "student") chatComposer.addView(anonymous)
         } else line(if (anonymousId != null) "This sender’s identity is private." else "Replies are unavailable for this conversation.")
         renderMessages = { forceEnd ->
             val scrollY = pageScroll.scrollY
@@ -3151,7 +3197,7 @@ class MainActivity : Activity() {
             (currentMediaIds - mediaIds).forEach { chatMedia.expire(it) }
             currentMediaIds = mediaIds
             threadView.removeAllViews()
-            if (messages.isEmpty()) threadView.addView(text(if (loaded) "Start your chat with $name" else "Connecting to chat...", 14f, muted).apply {
+            if (messages.isEmpty()) threadView.addView(text(if (loaded) (if (isGroup) "Start the group conversation" else "Start your chat with $conversationName") else "Connecting to chat...", 14f, muted).apply {
                 gravity = Gravity.CENTER; setPadding(dp(16), dp(65), dp(16), dp(16))
             })
             var lastDay = ""
@@ -3174,6 +3220,9 @@ class MainActivity : Activity() {
                             if (outgoing) round else tail, if (outgoing) round else tail)
                     }
                 }
+                if (isGroup && !outgoing) bubble.addView(text(item.optString("sender_name", "Group member"), 13f, Color.rgb(87, 60, 165), true).apply {
+                    maxWidth = minOf(dp(450), (resources.displayMetrics.widthPixels * 0.7f).toInt())
+                }, margin(0, 4))
                 val media = item.optJSONObject("media")
                 val mediaId = media?.optString("id").orEmpty()
                 if (media != null && mediaId.isNotBlank()) {
@@ -3211,6 +3260,7 @@ class MainActivity : Activity() {
                     !outgoing -> ""
                     item.optBoolean("pending") -> "Sending"
                     item.optBoolean("failed") -> "Not confirmed"
+                    isGroup -> "\u2713 Sent"
                     read -> "\u2713\u2713 Seen"
                     delivered -> "\u2713\u2713 Delivered"
                     else -> "\u2713 Sent"
@@ -3235,7 +3285,7 @@ class MainActivity : Activity() {
         }
 
         fun markSeen() {
-            if (reading || !chatForeground || !hasWindowFocus() || updateGate.visibility == View.VISIBLE || version != screenVersion) return
+            if (isGroup || reading || !chatForeground || !hasWindowFocus() || updateGate.visibility == View.VISIBLE || version != screenVersion) return
             val unreadIds = serverMessages.filter { it.optBoolean("unread") && !it.optBoolean("is_outgoing") }.map { it.optInt("id") }.filter { it > 0 }
             if (unreadIds.isEmpty()) return
             reading = true
@@ -3257,13 +3307,17 @@ class MainActivity : Activity() {
             val requestedRevision = revision
             val requestedSendRevision = sendRevision
             thread {
-                val data = runCatching {
+                val response = runCatching {
                     refreshSessionIfNeeded()
-                    rawFetch("/$rolePath/messages/sync?$threadQuery&revision=${Uri.encode(requestedRevision)}")?.let { JSONObject(it) }
+                    val syncPath = if (isGroup) "/$rolePath/chat-groups/$id/sync?revision=${Uri.encode(requestedRevision)}"
+                        else "/$rolePath/messages/sync?$threadQuery&revision=${Uri.encode(requestedRevision)}"
+                    rawFetch(syncPath, notFoundAsEmpty = isGroup)
                 }.getOrNull()
+                val data = response?.takeUnless { it == "[]" }?.let { runCatching { JSONObject(it) }.getOrNull() }
                 runOnUiThread {
                     if (version != screenVersion || isDestroyed) return@runOnUiThread
                     syncing = false
+                    if (isGroup && response == "[]") { exitGroupConversation(id); return@runOnUiThread }
                     if (data != null && requestedSendRevision == sendRevision && !sending) {
                         revision = data.optString("revision")
                         if (data.optBoolean("changed")) {
@@ -3275,12 +3329,13 @@ class MainActivity : Activity() {
                     } else if (!loaded && data == null) message("Connecting to chat. Retrying automatically.")
                     if (data != null) message("")
                 }
-                data?.let { acknowledgeChatDelivery(rolePath, it) }
+                if (!isGroup) data?.let { acknowledgeChatDelivery(rolePath, it) }
             }
         }
         fun poll() {
             if (version != screenVersion || isDestroyed) return
             syncConversation()
+            if (isGroup && System.currentTimeMillis() - lastGroupInfoRefresh >= 30000L) refreshGroupInfo()
             sessionHandler.postDelayed({ poll() }, 2500L)
         }
         renderMessages(false)

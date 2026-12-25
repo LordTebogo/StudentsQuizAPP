@@ -1,13 +1,12 @@
 {
-  "versionCode": 12,
-  "versionName": "1.11",
+  "versionCode": 13,
+  "versionName": "1.12",
   "downloadUrl": "https://arounus.com/students/android/download",
   "required": false,
   "releaseNotes": [
-    "Reply to private and group messages directly from Android notifications without opening the app.",
-    "Faster live chat: active conversations and groups check for updates every few seconds.",
-    "Sent, Delivered and Seen indicators distinguish server acceptance, device receipt and opened chats.",
-    "A white message input and clearer text make typing and reading easier.",
-    "Notifications are sent separately so saving a message is not held up by the notification service."
+    "Group chats now use the same clean conversation layout as private chats, with sender names, message bubbles and a white message composer.",
+    "Open Group settings from the conversation header to view members and leave a group.",
+    "Group admins can rename groups, add multiple new members, remove members and delete groups from Group settings.",
+    "Group conversations retain automatic message refresh and notification replies."
   ]
 }
