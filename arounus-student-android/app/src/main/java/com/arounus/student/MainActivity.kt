@@ -132,7 +132,7 @@ class MainActivity : Activity() {
         updateRequiredVersion = updatePrefs.getLong("required_version_code", 0L)
         updateRequiredName = updatePrefs.getString("required_version_name", "") ?: ""
         updateDownloadUrl = updatePrefs.getString("download_url", updateDownloadUrl) ?: updateDownloadUrl
-        if (updateRequiredVersion > 0L && BuildConfig.VERSION_CODE.toLong() >= updateRequiredVersion) {
+        if (updateRequiredVersion > 0L && installedVersionCode() >= updateRequiredVersion) {
             updatePrefs.edit().clear().apply()
             updateRequiredVersion = 0L
             updateRequiredName = ""
@@ -191,6 +191,16 @@ class MainActivity : Activity() {
     }
 
 
+    @Suppress("DEPRECATION")
+    private fun installedVersionCode(): Long {
+        val packageInfo = packageManager.getPackageInfo(packageName, 0)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.longVersionCode
+        } else {
+            packageInfo.versionCode.toLong()
+        }
+    }
+
     private fun checkForRequiredUpdate() {
         if (!::updateGate.isInitialized || updateCheckInFlight) return
         updateCheckInFlight = true
@@ -220,7 +230,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 updateCheckInFlight = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                val localVersion = BuildConfig.VERSION_CODE.toLong()
+                val localVersion = installedVersionCode()
                 val latest = published
                 if (latest != null) {
                     val remoteVersion = latest.optLong("versionCode", 0L)
@@ -263,7 +273,7 @@ class MainActivity : Activity() {
     }
 
     private fun showUpdateChecking() {
-        if (updateRequiredVersion > BuildConfig.VERSION_CODE.toLong()) {
+        if (updateRequiredVersion > installedVersionCode()) {
             showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
             return
         }
