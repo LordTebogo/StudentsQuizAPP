@@ -283,9 +283,9 @@
   border-bottom: 1px solid var(--chat-line);
   background: #fff;
 }
-.chat-header > div { min-width: 0; }
+.chat-header > div { flex: 1 1 0; min-width: 0; }
 .arounus-chat .chat-header h3 { font-size: 1.05rem; overflow-wrap: anywhere; }
-.chat-header p { margin: 3px 0 0; color: var(--chat-muted); font-size: .8rem; }
+.chat-header p { display: block; max-width: 100%; margin: 3px 0 0; overflow: hidden; color: var(--chat-muted); font-size: .8rem; text-overflow: ellipsis; white-space: nowrap; }
 .chat-private {
   display: inline-flex;
   align-items: center;

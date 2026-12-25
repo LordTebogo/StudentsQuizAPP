@@ -64,7 +64,7 @@
   function photoEditor(host, changed) {
     const sides = ['Left', 'Top', 'Right', 'Bottom'];
     host.innerHTML = '<canvas class="chat-photo-preview" aria-label="Edited photo preview"></canvas>' +
-      '<div class="chat-edit-actions"><button type="button" data-rotate>Rotate 90°</button>' +
+      '<div class="chat-edit-actions"><button type="button" data-rotate>Rotate 90�</button>' +
       '<button type="button" data-reset>Reset</button></div><div class="chat-crop-controls">' +
       sides.map(side => '<label><span>' + side + ' <output>0%</output></span>' +
         '<input type="range" min="0" max="90" value="0" aria-label="Crop ' + side.toLowerCase() + '"></label>').join('') + '</div>';
@@ -191,7 +191,7 @@
           signal.throwIfAborted();
           signal.addEventListener('abort', cancel, {once:true});
           conversion.onProgress = progress => {
-            status.textContent = 'Preparing video… ' + Math.round(progress * 100) + '%';
+            status.textContent = 'Preparing video. ' + Math.round(progress * 100) + '%';
           };
           await conversion.execute();
           signal.throwIfAborted();
@@ -317,7 +317,7 @@
         const selection = videoSelection(duration, start.valueAsNumber, end.valueAsNumber, mute.checked);
         video.pause();
         if (!selection.mute && selection.start === 0 && selection.end === duration && file.size <= videoLimit) return file;
-        status.textContent = 'Preparing edited video…';
+        status.textContent = 'Preparing edited video.';
         return editVideo(file, selection, status, pending.signal);
       },
       destroy:clear
@@ -407,7 +407,7 @@
     async function play(media) {
       const label = mediaLabels[media.kind];
       const status = panel(label, '<div data-media-player></div>');
-      status.textContent = 'Opening…';
+      status.textContent = 'Opening.';
       playingId = media.id;
       const current = generation;
       controller = new AbortController();
@@ -484,7 +484,7 @@
         editor = active;
         fileInput.onchange = async () => {
           const selected = ++selection;
-          status.textContent = fileInput.files[0] ? 'Opening preview…' : '';
+          status.textContent = fileInput.files[0] ? 'Opening preview.' : '';
           try {
             await active.select(fileInput.files[0]);
             if (selected === selection && generation === current) status.textContent = '';
@@ -532,7 +532,7 @@
             record.disabled = false;
           };
           recorder.start();
-          status.textContent = 'Recording…';
+          status.textContent = 'Recording.';
           record.textContent = 'Stop recording';
           record.disabled = false;
           recordingLimit = setTimeout(() => { if (recorder?.state === 'recording') recorder.stop(); }, 120000);
@@ -561,7 +561,7 @@
           }
           sending = true;
           close.disabled = true;
-          status.textContent = 'Sending…';
+          status.textContent = 'Sending.';
           const message = await transport.send(thread, kind, output, anonymous);
           if (current === generation && dialog.open) {
             dialog.close();
@@ -633,7 +633,7 @@
       const dialog=document.createElement('dialog');
       dialog.className='chat-people-dialog';
       dialog.setAttribute('aria-label','New chat');
-      dialog.innerHTML='<div class="chat-dialog-heading"><h2>New chat</h2><button type="button" data-close aria-label="Close new chat">×</button></div><input type="search" placeholder="Search names or module codes" aria-label="Search registered people"><div class="chat-people-results"></div>';
+      dialog.innerHTML='<div class="chat-dialog-heading"><h2>New chat</h2><button type="button" data-close aria-label="Close new chat">x</button></div><input type="search" placeholder="Search names or module codes" aria-label="Search registered people"><div class="chat-people-results"></div>';
       document.body.append(dialog);
       peopleDialog=dialog;
       const input=dialog.querySelector('input'),results=dialog.querySelector('.chat-people-results');
@@ -643,7 +643,7 @@
           (p.name+' '+roleName(p.type)+' '+(p.module_codes||[]).join(' ')).toLocaleLowerCase().includes(query))
           .sort((a,b)=>a.name.localeCompare(b.name));
         results.innerHTML=people.map(p=>`<button type="button" class="chat-person-row" data-person="${esc(p.type+':'+p.id)}">${avatar(p.name,p.image)}<span><strong>${esc(p.name)}</strong><small>${esc(roleName(p.type))}</small></span></button>`).join('')||
-          '<p class="chat-people-empty">'+(messagesLoaded?'No registered people match your search.':'Loading registered people…')+'</p>';
+          '<p class="chat-people-empty">'+(messagesLoaded?'No registered people match your search.':'Loading registered people.')+'</p>';
       };
       input.addEventListener('input',updatePeopleDialog);
       results.addEventListener('click',event=>{
@@ -660,7 +660,7 @@
     host.querySelector('[data-new-chat]')?.addEventListener('click',openNewChat);
     host.querySelector('[data-group-chats]')?.addEventListener('click',()=>config.openGroups?.());
     host.querySelector('.chat-study-buddy')?.addEventListener('click',()=>config.openRobot?.());
-    list.innerHTML = '<div class="chat-empty" role="status">Loading chats…</div>';
+    list.innerHTML = '<div class="chat-empty" role="status">Loading chats.</div>';
     let expiryTimer;
     const isExpired = row => row.media?.expires_at != null && row.media.expires_at <= Date.now();
     const media = config.media && mediaDialog(host, config.media, (thread, message) => {
@@ -755,10 +755,10 @@
           </button>${canPin(t)?`<button class="chat-pin ${pins.has(pinKey(t))?'is-pinned':''}" type="button" data-pin-key="${esc(t.key)}" aria-pressed="${pins.has(pinKey(t))}" aria-label="${pins.has(pinKey(t))?'Unpin':'Pin'} ${esc(t.name)}" title="${pins.has(pinKey(t))?'Unpin chat':'Pin chat'}" ${pinBusy.has(pinKey(t))?'disabled':''}>${icon('pin')}</button>`:''}</div>`;
         }).join('');
       } else if (!messagesLoaded) {
-        list.innerHTML = '<div class="chat-empty" role="status">Loading chats…</div>';
+        list.innerHTML = '<div class="chat-empty" role="status">Loading chats.</div>';
       } else {
         const [title, help] = filter ? ['No matching chats', 'Try another name or module code.'] :
-          unreadOnly ? ['You’re all caught up', 'New unread chats will appear here.'] :
+          unreadOnly ? ['You're all caught up', 'New unread chats will appear here.'] :
           config.connect ? ['No registered people found', 'Refresh to try again.'] : ['No conversations yet', 'Messages will appear here when someone gets in touch.'];
         list.innerHTML = `<div class="chat-empty"><strong>${title}</strong><p>${help}</p></div>`;
       }
@@ -782,7 +782,7 @@
     }
 
     function renderTimeline(t) {
-      if (!messagesLoaded) return '<div class="chat-empty" role="status">Loading messages…</div>';
+      if (!messagesLoaded) return '<div class="chat-empty" role="status">Loading messages.</div>';
       if (!t.messages.length) return '<div class="chat-empty">Send a message to start the conversation.</div>';
       let previousDay = '';
       return t.messages.map(m => {
@@ -800,7 +800,7 @@
                  <span class="chat-sr-only">. Open attachment</span></button>`
             : `<p>${esc(m.content)}</p>`}
           <div class="chat-meta">
-            ${m.is_anonymous ? '<span>Anonymous ·</span>' : ''}
+            ${m.is_anonymous ? '<span>Anonymous �</span>' : ''}
             <time datetime="${esc(m.created_at)}">${esc(date(m.created_at))}</time>
             ${m.is_outgoing ? `<span class="chat-delivery" role="img" data-state="${state}" aria-label="${state}" title="${state}">${icon(symbol)}</span>` : ''}
           </div>
@@ -810,13 +810,13 @@
     function renderComposer(t, draft) {
       if (!canReply(t)) {
         const text = t.review ? 'This conversation is available for review.' :
-          t.id == null ? 'This sender’s identity is private. Personal replies are unavailable.' :
+          t.id == null ? 'This sender's identity is private. Personal replies are unavailable.' :
           'Replies are unavailable for this contact.';
         return `<p class="chat-read-only">${text}</p>`;
       }
       return `<form class="chat-composer">
         <label class="chat-input-label"><span class="chat-sr-only">Message ${esc(t.name)}</span>
-          <textarea name="message" rows="1" maxlength="2000" placeholder="Write a message…" required>${esc(draft.text || '')}</textarea>
+          <textarea name="message" rows="1" maxlength="2000" placeholder="Write a message." required>${esc(draft.text || '')}</textarea>
         </label>
         <button type="submit" class="chat-send">${icon('send')}<span class="chat-send-label">Send<span class="chat-sr-only"> message</span></span></button>
         ${media ? `<div class="chat-media-tools">
@@ -843,11 +843,12 @@
       selected = key;
       host.classList.add('chat-is-open');
       drawList();
+      const status = t.review ? 'Conversation review' : [roleName(t.type), ...(t.module_codes || [])].join(' � ');
       pane.innerHTML = `
         <header class="chat-header">
           <button class="chat-back" type="button" aria-label="Back to conversations">${icon('back')}</button>
           ${avatar(t.name, t.image)}
-          <div><h3 tabindex="-1">${esc(t.name)}</h3><p>${esc(t.review ? 'Conversation review' : [roleName(t.type), ...(t.module_codes || [])].join(' · '))}</p></div>
+          <div><h3 tabindex="-1">${esc(t.name)}</h3><p title="${esc(status)}" aria-label="${esc(status)}">${esc(status)}</p></div>
           ${t.review ? '' : `<span class="chat-private" aria-label="Private conversation">${icon('lock')}<span>Private</span></span>`}${canPin(t)?`<button type="button" class="chat-pin ${pins.has(pinKey(t))?'is-pinned':''}" data-header-pin aria-pressed="${pins.has(pinKey(t))}" aria-label="${pins.has(pinKey(t))?'Unpin':'Pin'} ${esc(t.name)}">${icon('pin')}</button>`:''}
         </header>
         <div class="chat-log" role="log" aria-label="Conversation with ${esc(t.name)}" tabindex="0">${renderTimeline(t)}</div>
@@ -990,7 +991,7 @@ window.ArounusChat.installWorkspace = role => {
     const toolsPanel=document.createElement('dialog');
     toolsPanel.className='chat-tool-dialog';
     toolsPanel.setAttribute('aria-label','Chat tools');
-    toolsPanel.innerHTML='<div class="chat-dialog-heading"><h2 data-tool-title>Group chats</h2><button type="button" data-close aria-label="Close chat tools">×</button></div><section class="chat-tool" data-group-panel><button type="button" class="btn secondary" data-create-group>Create group</button><div data-group-list></div><div data-group-thread></div></section><section class="chat-tool module-assistant" data-robot-panel hidden><form><label>Module<select name="module_code"><option value="">Search all my modules</option></select></label><label>Question<textarea name="question" rows="2" maxlength="2000" placeholder="Ask about tasks, quizzes or live sessions" required></textarea></label><button class="btn" type="submit">Ask Arounus</button></form><div class="module-assistant-followups"><button type="button" data-quick="Show available tasks and quizzes" class="btn secondary">Available tasks and quizzes</button><button type="button" data-quick="Are there any active live sessions?" class="btn secondary">Live sessions</button></div><div class="module-assistant-answer" aria-live="polite"></div></section>';
+    toolsPanel.innerHTML='<div class="chat-dialog-heading"><h2 data-tool-title>Group chats</h2><button type="button" data-close aria-label="Close chat tools">x</button></div><section class="chat-tool" data-group-panel><button type="button" class="btn secondary" data-create-group>Create group</button><div data-group-list></div><div data-group-thread></div></section><section class="chat-tool module-assistant" data-robot-panel hidden><form><label>Module<select name="module_code"><option value="">Search all my modules</option></select></label><label>Question<textarea name="question" rows="2" maxlength="2000" placeholder="Ask about tasks, quizzes or live sessions" required></textarea></label><button class="btn" type="submit">Ask Arounus</button></form><div class="module-assistant-followups"><button type="button" data-quick="Show available tasks and quizzes" class="btn secondary">Available tasks and quizzes</button><button type="button" data-quick="Are there any active live sessions?" class="btn secondary">Live sessions</button></div><div class="module-assistant-answer" aria-live="polite"></div></section>';
     card.appendChild(toolsPanel);
     toolsPanel.querySelector('[data-close]').onclick=()=>toolsPanel.close();
     const path=tail=>'/'+role+'/'+tail;
@@ -1013,7 +1014,7 @@ window.ArounusChat.installWorkspace = role => {
     async function loadGroups(){
       try{
         const data=await request(path('chat-groups'));groupList.replaceChildren();
-        for(const group of (data.items||[]).sort((a,b)=>Number(chat.isPinned('group',b.id))-Number(chat.isPinned('group',a.id))||(Date.parse(b.latest_created_at)||0)-(Date.parse(a.latest_created_at)||0)||a.name.localeCompare(b.name))){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=group.name+' · '+group.member_count+' members';btn.onclick=()=>openGroup(group.id);groupList.append(btn)}
+        for(const group of (data.items||[]).sort((a,b)=>Number(chat.isPinned('group',b.id))-Number(chat.isPinned('group',a.id))||(Date.parse(b.latest_created_at)||0)-(Date.parse(a.latest_created_at)||0)||a.name.localeCompare(b.name))){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=group.name+' � '+group.member_count+' members';btn.onclick=()=>openGroup(group.id);groupList.append(btn)}
         if(!data.items?.length)groupList.textContent='No groups yet.';
       }catch(error){groupList.textContent=error.message}
     }
@@ -1025,12 +1026,12 @@ window.ArounusChat.installWorkspace = role => {
         document.body.append(dialog);const input=dialog.querySelector('input'),matches=dialog.querySelector('[data-matches]'),selected=dialog.querySelector('[data-selected]');
         input.value=moduleCode;let timer,serial=0,confirmed=false;
         function count(){selected.textContent=picked.size+' selected'}
-        async function load(){const revision=++serial;matches.textContent='Finding people…';try{
+        async function load(){const revision=++serial;matches.textContent='Finding people.';try{
           const rows=await searchPeople(input.value.trim());if(revision!==serial||!dialog.isConnected)return;
           matches.replaceChildren();for(const person of rows){if(moduleCode&&!(person.module_codes||[]).some(code=>String(code).toUpperCase()===moduleCode.toUpperCase()))continue;
             const key=person.type+':'+person.id,already=existingKeys.has(key),label=document.createElement('label'),box=document.createElement('input');
             label.style.cssText='display:flex;align-items:center;gap:10px;padding:10px;border-bottom:1px solid var(--line,#ddd)';box.type='checkbox';box.style.width='auto';box.disabled=already;box.checked=already||picked.has(key);box.onchange=()=>{if(box.checked)picked.set(key,{member_type:person.type,member_id:person.id});else picked.delete(key);count()};
-            label.append(box,document.createTextNode(person.full_name+' · '+roleName(person.type)+(already?' · Already in group':'')));matches.append(label);
+            label.append(box,document.createTextNode(person.full_name+' � '+roleName(person.type)+(already?' � Already in group':'')));matches.append(label);
           }if(!matches.children.length)matches.textContent='No registered people matched this search.';
         }catch(error){if(revision===serial)matches.textContent=error.message}}
         input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(load,250)});
@@ -1080,7 +1081,7 @@ window.ArounusChat.installWorkspace = role => {
     const assistant=toolsPanel.querySelector('.module-assistant'),form=assistant.querySelector('form'),answer=assistant.querySelector('.module-assistant-answer'),select=form.elements.module_code;
     request(path('module-assistant/modules')).then(items=>{for(const item of items){const option=document.createElement('option');option.value=item.module_code;option.textContent=item.module_name||item.module_code;select.append(option)}}).catch(()=>{});
     async function ask(question){
-      answer.textContent='Searching Arounus…';
+      answer.textContent='Searching Arounus.';
       try{
         const result=await post(path('module-assistant'),{question,module_code:select.value});answer.replaceChildren();
         const copy=document.createElement('p');copy.textContent=result.answer;copy.style.whiteSpace='pre-wrap';answer.append(copy);
@@ -1098,7 +1099,7 @@ window.ArounusChat.installWorkspace = role => {
     async function fillModules(){const select=card.querySelector('.chat-broadcast [name=module_code]');if(!select)return;const old=select.value,modules=await request('/lecturer/module-assistant/modules');select.replaceChildren();for(const module of modules){const option=document.createElement('option');option.value=module.module_code;option.textContent=window.moduleLabel?.(module.module_code)||module.module_name||module.module_code;select.append(option)}if([...select.options].some(o=>o.value===old))select.value=old}
     if(role!=='student'){
       const panel=document.createElement('details');panel.className='chat-broadcast';panel.innerHTML='<summary>'+ (role==='admin'?'Send an announcement to all learners':'Send a module announcement')+'</summary><p class="muted">Each learner receives a private copy.</p><form>'+(role==='lecturer'?'<label>Module<select name="module_code" required></select></label>':'')+'<label>Announcement<textarea name="content" maxlength="2000" required></textarea></label><button class="btn" type="submit">Send announcement</button><p role="status"></p></form>';card.appendChild(panel);
-      panel.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),status=form.querySelector('[role=status]'),content=form.elements.content.value.trim();if(!content||button.disabled)return;if(role==='admin'&&!confirm('Send this announcement to every active learner?'))return;button.disabled=true;status.textContent='Sending…';try{const result=await post('/'+role+'/messages/broadcast',{content,...(role==='admin'?{module_codes:[]}:{module_code:form.elements.module_code.value})});form.elements.content.value='';status.textContent='Sent to '+result.recipient_count+' learners.';await chat.refresh()}catch(error){status.textContent=error.message}finally{button.disabled=false}});
+      panel.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),status=form.querySelector('[role=status]'),content=form.elements.content.value.trim();if(!content||button.disabled)return;if(role==='admin'&&!confirm('Send this announcement to every active learner?'))return;button.disabled=true;status.textContent='Sending.';try{const result=await post('/'+role+'/messages/broadcast',{content,...(role==='admin'?{module_codes:[]}:{module_code:form.elements.module_code.value})});form.elements.content.value='';status.textContent='Sent to '+result.recipient_count+' learners.';await chat.refresh()}catch(error){status.textContent=error.message}finally{button.disabled=false}});
     }
   }
   if(role==='admin'){const wrap=document.getElementById('appWrap');if(wrap)new MutationObserver(install).observe(wrap,{attributes:true,attributeFilter:['class']});}

@@ -11,7 +11,7 @@ const APP_SHELL = [
   "/static/student-library.js?v=16", "/static/tutor-workspace.js?v=3",
   "/static/market-photos.js?v=44b43ce6983c",
   "/static/image-preview.css?v=9859df73aff4", "/static/image-preview.js?v=b46cba06eb60",
-  "/static/chat-ui.js?v=8", "/static/chat-ui.css?v=7", "/static/home-messaging.js?v=4",
+  "/static/chat-ui.js?v=9", "/static/chat-ui.css?v=8", "/static/home-messaging.js?v=4",
   "/static/market-notifications.js?v=1",
   "/static/room-availability.css?v=2",
   "/static/market-safety.css?v=1", "/static/market-safety.js?v=1",
