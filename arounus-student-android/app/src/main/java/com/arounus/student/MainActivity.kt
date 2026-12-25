@@ -25,6 +25,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import android.widget.*
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,9 +47,12 @@ class MainActivity : Activity() {
     private val base = "https://arounus.com"
     private lateinit var updateGate: FrameLayout
     private var updateCheckInFlight = false
-    private var updateRequiredVersion = 0L
-    private var updateRequiredName = ""
-    private var updateDownloadUrl = "$base/students/android/download"
+    private data class AppRelease(val code: Long, val name: String, val downloadUrl: String, val notes: List<String>)
+    private var availableUpdate: AppRelease? = null
+    private var displayedUpdate: AppRelease? = null
+    private var dismissedUpdateCode = 0L
+    private var updateForeground = false
+    private val updatePrefs by lazy { getSharedPreferences("student_app_updates", MODE_PRIVATE) }
     private lateinit var body: LinearLayout
     private lateinit var status: TextView
     private lateinit var topBar: LinearLayout
@@ -72,6 +76,7 @@ class MainActivity : Activity() {
     private val updateBadgePrefs by lazy { getSharedPreferences("student_content_updates", MODE_PRIVATE) }
     private val chatDrafts = mutableMapOf<String, Pair<String, Boolean>>()
     private lateinit var pageTitle: TextView
+    private lateinit var pageSubtitle: TextView
     private lateinit var menuIcon: TextView
     private lateinit var searchIcon: TextView
     private lateinit var drawerLayer: FrameLayout
@@ -99,7 +104,7 @@ class MainActivity : Activity() {
     private val releaseHeartbeat = object : Runnable {
         override fun run() {
             if (chatForeground) {
-                checkForRequiredUpdate(showLoading = false)
+                checkForAvailableUpdate()
                 sessionHandler.postDelayed(this, 5 * 60 * 1000L)
             }
         }
@@ -109,7 +114,7 @@ class MainActivity : Activity() {
             if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                 sessionHandler.post {
-                    if (chatForeground) checkForRequiredUpdate(showLoading = false)
+                    if (chatForeground) checkForAvailableUpdate()
                     syncWhenOnline()
                 }
             }
@@ -184,16 +189,7 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("student", MODE_PRIVATE)
         accountType = prefs.getString("account_type", "student") ?: "student"
         token = prefs.getString(if (accountType == "lecturer") "lecturer_token" else "token", "") ?: ""
-        val updatePrefs = getSharedPreferences("student_app_updates", MODE_PRIVATE)
-        updateRequiredVersion = updatePrefs.getLong("required_version_code", 0L)
-        updateRequiredName = updatePrefs.getString("required_version_name", "") ?: ""
-        updateDownloadUrl = updatePrefs.getString("download_url", updateDownloadUrl) ?: updateDownloadUrl
-        if (updateRequiredVersion > 0L && installedVersionCode() >= updateRequiredVersion) {
-            updatePrefs.edit().clear().apply()
-            updateRequiredVersion = 0L
-            updateRequiredName = ""
-            updateDownloadUrl = "$base/students/android/download"
-        }
+        availableUpdate = restoreAvailableUpdate()
         activeModule = getSharedPreferences("student", MODE_PRIVATE).getString("active_module", "") ?: ""
         if (accountType == "student") {
             moduleUpdateCount = updateBadgePrefs.getInt(badgeCountKey("modules"), 0)
@@ -211,7 +207,6 @@ class MainActivity : Activity() {
         if (token.isEmpty()) showLogin() else showHome()
         if (token.isNotBlank()) ensureNotifications()
         openNotificationDestination(intent)
-        checkForRequiredUpdate(showLoading = true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -314,9 +309,22 @@ class MainActivity : Activity() {
     @Deprecated("Handled for older Android versions")
     override fun onBackPressed() { handleBack() }
 
+    override fun onStart() {
+        super.onStart()
+        updateForeground = true
+        dismissedUpdateCode = 0L
+        showUpdateIfAvailable()
+        checkForAvailableUpdate()
+    }
+
+    override fun onStop() {
+        updateForeground = false
+        hideUpdatePrompt()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
-        checkForRequiredUpdate(showLoading = false)
         chatForeground = true
         sessionHandler.removeCallbacks(releaseHeartbeat)
         sessionHandler.postDelayed(releaseHeartbeat, 5 * 60 * 1000L)
@@ -349,7 +357,7 @@ class MainActivity : Activity() {
 
     private fun handleBack() {
         if (::updateGate.isInitialized && updateGate.visibility == View.VISIBLE) {
-            if (updateRequiredVersion > installedVersionCode()) finish()
+            continueWithoutUpdate()
             return
         }
         if (drawerLayer.visibility == View.VISIBLE) { closeDrawer(); return }
@@ -384,7 +392,11 @@ class MainActivity : Activity() {
         val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
         pageTitle = text("", 21f, ink, true)
         brand.addView(pageTitle)
-        brand.addView(text("LEARN  \u00b7  CONNECT  \u00b7  GROW", 9f, cyan, true))
+        pageSubtitle = text("LEARN  \u00b7  CONNECT  \u00b7  GROW", 9f, cyan, true).apply {
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        brand.addView(pageSubtitle, LinearLayout.LayoutParams(-1, -2))
         topBar.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         searchIcon = text("\u2315", 29f, cyan).apply {
             gravity = Gravity.CENTER; contentDescription = "Search modules and topics"; background = shape(Color.rgb(247, 249, 252), 16, stroke)
@@ -448,7 +460,7 @@ class MainActivity : Activity() {
         frame.addView(drawerLayer, FrameLayout.LayoutParams(-1, -1))
         updateGate = FrameLayout(this).apply {
             visibility = View.GONE
-            setBackgroundColor(Color.argb(248, 7, 15, 25))
+            setBackgroundColor(Color.argb(150, 22, 34, 57))
             isClickable = true
             isFocusable = true
         }
@@ -467,14 +479,28 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun checkForRequiredUpdate(showLoading: Boolean = true) {
-        if (!::updateGate.isInitialized || updateCheckInFlight) return
-        updateCheckInFlight = true
-        if (updateRequiredVersion > installedVersionCode()) {
-            showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
-        } else if (showLoading) {
-            showUpdateChecking()
+    private fun releaseNotes(raw: JSONArray?): List<String> {
+        if (raw == null) return emptyList()
+        return (0 until minOf(raw.length(), 12)).mapNotNull { index ->
+            (raw.opt(index) as? String)?.trim()?.take(300)?.takeIf { it.isNotEmpty() }
         }
+    }
+
+    private fun restoreAvailableUpdate(): AppRelease? {
+        val code = updatePrefs.getLong("available_version_code", updatePrefs.getLong("required_version_code", 0L))
+        if (code <= installedVersionCode()) {
+            updatePrefs.edit().clear().apply()
+            return null
+        }
+        val name = updatePrefs.getString("available_version_name", updatePrefs.getString("required_version_name", ""))
+            .orEmpty().ifBlank { code.toString() }
+        val notes = runCatching { JSONArray(updatePrefs.getString("release_notes", "[]")) }.getOrNull()
+        return AppRelease(code, name, trustedUpdateDownloadUrl(updatePrefs.getString("download_url", "").orEmpty()), releaseNotes(notes))
+    }
+
+    private fun checkForAvailableUpdate() {
+        if (!::updateGate.isInitialized || updateCheckInFlight || !updateForeground) return
+        updateCheckInFlight = true
         thread(name = "arounus-update-check") {
             var published: JSONObject? = null
             try {
@@ -494,9 +520,7 @@ class MainActivity : Activity() {
                 } finally {
                     connection.disconnect()
                 }
-            } catch (_: Exception) {
-                // Keep a previously known required update locked; otherwise let learners continue if the site is unreachable.
-            }
+            } catch (_: Exception) { /* An unavailable connection must never prevent opening the app. */ }
             runOnUiThread {
                 updateCheckInFlight = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -504,27 +528,25 @@ class MainActivity : Activity() {
                 val latest = published
                 if (latest != null) {
                     val remoteVersion = latest.optLong("versionCode", 0L)
-                    if (remoteVersion > localVersion && latest.optBoolean("required", true)) {
-                        updateRequiredVersion = remoteVersion
-                        updateRequiredName = latest.optString("versionName", "").ifBlank { "version $remoteVersion" }
-                        updateDownloadUrl = trustedUpdateDownloadUrl(latest.optString("downloadUrl", ""))
-                        getSharedPreferences("student_app_updates", MODE_PRIVATE).edit()
-                            .putLong("required_version_code", updateRequiredVersion)
-                            .putString("required_version_name", updateRequiredName)
-                            .putString("download_url", updateDownloadUrl)
+                    if (remoteVersion > localVersion) {
+                        val update = AppRelease(remoteVersion,
+                            latest.optString("versionName", "").trim().take(40).ifBlank { remoteVersion.toString() },
+                            trustedUpdateDownloadUrl(latest.optString("downloadUrl", "")),
+                            releaseNotes(latest.optJSONArray("releaseNotes")))
+                        availableUpdate = update
+                        updatePrefs.edit()
+                            .remove("required_version_code").remove("required_version_name")
+                            .putLong("available_version_code", update.code)
+                            .putString("available_version_name", update.name)
+                            .putString("download_url", update.downloadUrl)
+                            .putString("release_notes", JSONArray(update.notes).toString())
                             .apply()
-                    } else if (remoteVersion > 0L && (remoteVersion <= localVersion || !latest.optBoolean("required", true))) {
-                        getSharedPreferences("student_app_updates", MODE_PRIVATE).edit().clear().apply()
-                        updateRequiredVersion = 0L
-                        updateRequiredName = ""
-                        updateDownloadUrl = "$base/students/android/download"
+                    } else if (remoteVersion > 0L) {
+                        updatePrefs.edit().clear().apply()
+                        availableUpdate = null
                     }
                 }
-                if (updateRequiredVersion > localVersion) {
-                    showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
-                } else {
-                    updateGate.visibility = View.GONE
-                }
+                showUpdateIfAvailable()
             }
         }
     }
@@ -542,32 +564,27 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showUpdateChecking() {
-        if (updateRequiredVersion > installedVersionCode()) {
-            showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
-            return
-        }
+    private fun hideUpdatePrompt() {
+        if (!::updateGate.isInitialized) return
+        updateGate.visibility = View.GONE
         updateGate.removeAllViews()
-        updateGate.visibility = View.VISIBLE
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(26), dp(28), dp(26), dp(28))
-            background = shape(panel, 24, stroke)
-        }
-        card.addView(ProgressBar(this), LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-            gravity = Gravity.CENTER
-            bottomMargin = dp(18)
-        })
-        card.addView(text("Checking for updates", 23f, ink, true).apply { gravity = Gravity.CENTER }, margin(0, 8))
-        card.addView(text("Connecting to Arounus", 15f, muted).apply { gravity = Gravity.CENTER }, margin())
-        updateGate.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
-            leftMargin = dp(22)
-            rightMargin = dp(22)
-        })
+        displayedUpdate = null
     }
 
-    private fun showRequiredUpdate(versionName: String, downloadUrl: String) {
+    private fun continueWithoutUpdate() {
+        dismissedUpdateCode = maxOf(dismissedUpdateCode, displayedUpdate?.code ?: availableUpdate?.code ?: 0L)
+        hideUpdatePrompt()
+    }
+
+    private fun showUpdateIfAvailable() {
+        if (!updateForeground || !::updateGate.isInitialized || isFinishing || isDestroyed) return
+        val update = availableUpdate
+        if (update == null || update.code <= installedVersionCode() || update.code <= dismissedUpdateCode) {
+            hideUpdatePrompt()
+            return
+        }
+        if (displayedUpdate == update && updateGate.visibility == View.VISIBLE) return
+        displayedUpdate = update
         activeLessonPlayer?.pause()
         currentFocus?.let { focused ->
             (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
@@ -578,46 +595,63 @@ class MainActivity : Activity() {
         updateGate.visibility = View.VISIBLE
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(26), dp(30), dp(26), dp(26))
+            setPadding(dp(24), dp(24), dp(24), dp(22))
             background = shape(panel, 24, stroke)
         }
-        card.addView(text("✦", 42f, cyan, true).apply { gravity = Gravity.CENTER }, margin(0, 8))
-        card.addView(text("Update Arounus Student", 24f, ink, true).apply {
-            gravity = Gravity.CENTER
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-        }, margin(0, 10))
-        card.addView(text("Version $versionName is ready. Install it to keep using Arounus Student.", 15f, muted).apply {
-            gravity = Gravity.CENTER
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-        }, margin(0, 22))
-        val downloadButton = text("Download update", 16f, baseBlue, true).apply {
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = gradient()
+            setPadding(dp(18), dp(16), dp(18), dp(18))
+        }
+        banner.addView(text("AROUNUS STUDENT  \u00b7  VERSION ${update.name}", 11f, Color.rgb(215, 255, 235), true))
+        banner.addView(text("A new update is ready!", 24f, Color.WHITE, true), margin(8, 0))
+        card.addView(banner, margin(0, 16))
+        card.addView(text("What's new", 18f, ink, true), margin(0, 8))
+        if (update.notes.isEmpty()) {
+            card.addView(text("Release notes are not available yet.", 14f, muted), margin(0, 12))
+        } else {
+            update.notes.forEach { note ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+                row.addView(text("\u2022", 18f, cyan, true), LinearLayout.LayoutParams(dp(20), -2))
+                row.addView(text(note, 14f, ink), LinearLayout.LayoutParams(0, -2, 1f))
+                card.addView(row, margin(0, 9))
+            }
+        }
+        card.addView(text("You can update now or keep learning with your current version.", 13f, muted), margin(6, 16))
+        val downloadButton = text("Update now", 16f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(18), dp(15), dp(18), dp(15))
             background = shape(cyan, 16)
             isClickable = true
             isFocusable = true
-            contentDescription = "Download and install the required Arounus Student update"
+            contentDescription = "Download the available Arounus Student update"
             setOnClickListener {
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trustedUpdateDownloadUrl(downloadUrl))))
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trustedUpdateDownloadUrl(update.downloadUrl))))
                 } catch (_: Exception) {
-                    message("Could not open the Arounus download page.")
+                    Toast.makeText(this@MainActivity, "Could not open the Arounus download page.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
-        card.addView(downloadButton, margin(0, 14))
-        val retryButton = text("Check again", 15f, cyan, true).apply {
+        card.addView(downloadButton, margin(0, 10))
+        val continueButton = text("Continue without updating", 15f, cyan, true).apply {
             gravity = Gravity.CENTER
             setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = shape(Color.rgb(239, 249, 245), 16, stroke)
             isClickable = true
             isFocusable = true
-            setOnClickListener { checkForRequiredUpdate() }
+            setOnClickListener { continueWithoutUpdate() }
         }
-        card.addView(retryButton, margin())
-        updateGate.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
-            leftMargin = dp(22)
-            rightMargin = dp(22)
+        card.addView(continueButton, margin())
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            isFillViewport = false
+            addView(card, FrameLayout.LayoutParams(-1, -2))
+        }
+        val width = minOf(dp(460), (resources.displayMetrics.widthPixels - dp(40)).coerceAtLeast(dp(240)))
+        updateGate.addView(scroll, FrameLayout.LayoutParams(width, -2, Gravity.CENTER).apply {
+            topMargin = dp(20)
+            bottomMargin = dp(20)
         })
     }
 
@@ -736,6 +770,11 @@ class MainActivity : Activity() {
         chatComposer.removeAllViews()
         pageScroll.setBackgroundColor(baseBlue)
         pageTitle.text = value
+        pageSubtitle.text = "LEARN  \u00b7  CONNECT  \u00b7  GROW"
+        pageSubtitle.textSize = 9f
+        pageSubtitle.setTextColor(cyan)
+        pageSubtitle.setTypeface(null, Typeface.BOLD)
+        pageSubtitle.contentDescription = null
         menuIcon.text = "\u2630"
         menuIcon.contentDescription = "Open account menu"
         menuIcon.setOnClickListener { openDrawer() }
@@ -2933,12 +2972,19 @@ class MainActivity : Activity() {
         enterRoute(key) { showConversation(type, id, name, anonymousId, moduleCodes) }
         heading(name)
         if (anonymousId == null && (type == "student" || type == "lecturer")) {
-            val status = text(if (moduleCodes == null) "Loading registered modules…" else moduleStatus(type, moduleCodes), 13f, muted)
-            body.addView(status, margin(2, 4))
+            val role = if (type == "lecturer") "Tutor" else "Learner"
+            pageSubtitle.textSize = 12f
+            pageSubtitle.setTextColor(muted)
+            pageSubtitle.setTypeface(null, Typeface.NORMAL)
+            fun displayModules(codes: List<String>?) {
+                val summary = if (codes == null) "$role \u00b7 Loading modules\u2026" else moduleStatus(type, codes)
+                pageSubtitle.text = summary
+                pageSubtitle.contentDescription = summary
+            }
+            displayModules(moduleCodes)
             if (moduleCodes == null && id > 0) request("/${chatRolePath()}/message-people?person_type=${Uri.encode(type)}&person_id=$id") { data ->
                 val person = data.optJSONArray("items")?.optJSONObject(0)
-                val codes = registeredModuleCodes(person)
-                status.text = moduleStatus(type, codes)
+                displayModules(registeredModuleCodes(person))
             }
         }
         val version = screenVersion
@@ -3099,8 +3145,9 @@ class MainActivity : Activity() {
     }
 
     private fun moduleStatus(type: String, moduleCodes: List<String>): String {
-        val role = if (type == "lecturer") "Tutor" else "Student"
-        return if (moduleCodes.isEmpty()) "$role · No registered modules" else "$role · ${moduleCodes.joinToString(" · ")}"
+        val role = if (type == "lecturer") "Tutor" else "Learner"
+        val separator = " \u00b7 "
+        return if (moduleCodes.isEmpty()) role + separator + "No registered modules" else (listOf(role) + moduleCodes).joinToString(separator)
     }
 
     private fun watchMediaExpiry(version: Int, threadView: LinearLayout, rows: MutableMap<String, View>) {

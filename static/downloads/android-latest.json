@@ -1,6 +1,11 @@
 {
-    "versionCode":  10,
-    "versionName":  "1.9",
-    "downloadUrl":  "https://arounus.com/students/android/download",
-    "required":  true
+  "versionCode": 11,
+  "versionName": "1.10",
+  "downloadUrl": "https://arounus.com/students/android/download",
+  "required": false,
+  "releaseNotes": [
+    "Chat headers keep module codes on one line, with clean separators and an ellipsis when space runs out.",
+    "Choose Update now or Continue without updating.",
+    "See what is new every time you reopen the app while a newer version is available."
+  ]
 }
