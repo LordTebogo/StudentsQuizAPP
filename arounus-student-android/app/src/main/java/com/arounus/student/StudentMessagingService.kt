@@ -26,6 +26,20 @@ class StudentMessagingService : FirebaseMessagingService() {
         val channel = "student_updates"
         manager.createNotificationChannel(NotificationChannel(channel, "Arounus updates", NotificationManager.IMPORTANCE_DEFAULT))
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val replyTarget = ChatNotificationTarget.fromPush(message.data)
+        if (replyTarget != null) {
+            val canReply = NotificationReplyNetwork.session(this, replyTarget) != null
+            ChatReplyNotifications.initial(this, replyTarget, title, body, canReply)
+            if (canReply) {
+                // Fetch private content with the recipient's session rather than putting it in the FCM payload.
+                val preview = NotificationReplyNetwork.preview(this, replyTarget)
+                if (preview != null) {
+                    ChatReplyNotifications.preview(this, replyTarget, preview)
+                    NotificationReplyNetwork.acknowledgeDelivery(this, replyTarget)
+                }
+            }
+            return
+        }
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("notification_url", message.data["url"] ?: "")

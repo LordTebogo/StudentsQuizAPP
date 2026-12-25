@@ -176,6 +176,7 @@ class DirectMessage(Base):
     recipient_id = Column(Integer, nullable=False, index=True)
     content = Column(Text, nullable=False)
     is_anonymous = Column(Boolean, nullable=False, default=False)
+    delivered_at = Column(String, nullable=True)
     read_at = Column(String)
     created_at = Column(String, nullable=False)
 

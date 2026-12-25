@@ -111,6 +111,7 @@ from models import (
     ChatPin,
     DirectMessage,
     DirectMessageBlock,
+    DirectMessageMedia,
     Lesson,
     LecturerQuizDraft,
     LessonAnswer,
@@ -593,13 +594,17 @@ ensure_comrade_identity_schema()
 
 
 def ensure_direct_message_privacy_schema():
-    """Add anonymous support without disturbing existing message history."""
+    """Add anonymous support and delivery receipts without disturbing history."""
     if "direct_messages" not in inspect(engine).get_table_names():
         return
     columns = {column["name"] for column in inspect(engine).get_columns("direct_messages")}
-    if "is_anonymous" not in columns:
-        with engine.begin() as conn:
+    with engine.begin() as conn:
+        if "is_anonymous" not in columns:
             conn.execute(text("ALTER TABLE direct_messages ADD COLUMN is_anonymous BOOLEAN DEFAULT FALSE"))
+        if "delivered_at" not in columns:
+            conn.execute(text("ALTER TABLE direct_messages ADD COLUMN delivered_at VARCHAR"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_direct_messages_recipient_scope ON direct_messages (recipient_type, recipient_id, id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_direct_messages_sender_scope ON direct_messages (sender_type, sender_id, id)"))
 
 
 ensure_direct_message_privacy_schema()
@@ -5457,6 +5462,8 @@ def _message_dict(db: Session, message: DirectMessage, viewer_type: str = "", vi
     outgoing = message.sender_type == viewer_type and (message.sender_id == viewer_id or viewer_type == "admin")
     incoming = message.recipient_type == viewer_type and (message.recipient_id == viewer_id or viewer_type == "admin")
     peer_type, peer_id = (message.recipient_type, message.recipient_id) if outgoing else (message.sender_type, message.sender_id)
+    if peer_type == "admin":
+        peer_id = 0
     hidden_peer = anonymous and not outgoing
     review = viewer_type == "admin" and not outgoing and not incoming
     result = {"is_outgoing": outgoing, "peer_type": peer_type, "peer_id": None if hidden_peer else peer_id,
@@ -5469,7 +5476,7 @@ def _message_dict(db: Session, message: DirectMessage, viewer_type: str = "", vi
             "sender_name": sender_name, "is_anonymous": anonymous,
             "recipient_type": message.recipient_type, "recipient_id": message.recipient_id,
             "recipient_name": _message_person(db, message.recipient_type, message.recipient_id),
-            "content": message.content, "read_at": message.read_at,
+            "content": message.content, "delivered_at": message.delivered_at or message.read_at, "read_at": message.read_at,
             "unread": bool(message.read_at is None and incoming),
             "created_at": message.created_at}
     if message.media and (outgoing or incoming):
@@ -5535,6 +5542,27 @@ def _firebase_app():
             return None
 
 
+def _android_notification_reply_target(db: Session, registration, tag: str):
+    """Only advertise a reply to a message addressed to this registered account."""
+    role = "student" if isinstance(registration, AndroidPushToken) else "lecturer"
+    account_id = registration.student_id if role == "student" else registration.lecturer_id
+    target = {"reply_role": role, "reply_account_id": str(account_id)}
+    direct = re.fullmatch(r"message-(\d+)", tag)
+    if direct:
+        message = visible_messages(db).filter(DirectMessage.id == int(direct.group(1)),
+            DirectMessage.recipient_type == role, DirectMessage.recipient_id == account_id,
+            DirectMessage.is_anonymous.is_(False)).first()
+        if message and message.sender_type in {"student", "lecturer", "landlord", "admin"}:
+            return {**target, "reply_message_id": str(message.id)}
+    group = re.fullmatch(r"group-message-(\d+)-(\d+)", tag)
+    if group:
+        group_id, message_id = map(int, group.groups())
+        message = db.query(ChatGroupMessage).filter(ChatGroupMessage.id == message_id, ChatGroupMessage.group_id == group_id).first()
+        if message and (message.sender_type, int(message.sender_id or 0)) != (role, account_id) and _group_member(db, group_id, (role, account_id)):
+            return {**target, "reply_group_id": str(group_id), "reply_group_message_id": str(message_id)}
+    return {}
+
+
 def _deliver_android_push(db: Session, student_ids: List[int], title: str, body: str, url: str, tag: str, *, lecturer_ids: List[int] = ()):
     app_instance = _firebase_app()
     if not app_instance or not (student_ids or lecturer_ids):
@@ -5550,14 +5578,21 @@ def _deliver_android_push(db: Session, student_ids: List[int], title: str, body:
             continue
         seen.add(registration.token)
         try:
-            firebase_messaging.send(firebase_messaging.Message(
-                token=registration.token,
-                notification=firebase_messaging.Notification(title=title[:90], body=body[:180]),
-                data={"url": url, "tag": tag[:80]},
-                android=firebase_messaging.AndroidConfig(
-                    priority="high", notification=firebase_messaging.AndroidNotification(
-                        channel_id="student_updates", tag=tag[:80], icon="ic_notification")),
-            ), app=app_instance)
+            data = {"url": url, "tag": tag[:80]}
+            reply = _android_notification_reply_target(db, registration, tag)
+            if reply:
+                # Background notification payloads are displayed by Android itself and
+                # cannot contain RemoteInput. Send high-priority data instead; the app
+                # retrieves the private preview using its authenticated session.
+                data.update(reply, title=title[:90], body=body[:180])
+                outgoing = firebase_messaging.Message(token=registration.token, data=data,
+                    android=firebase_messaging.AndroidConfig(priority="high"))
+            else:
+                outgoing = firebase_messaging.Message(token=registration.token,
+                    notification=firebase_messaging.Notification(title=title[:90], body=body[:180]), data=data,
+                    android=firebase_messaging.AndroidConfig(priority="high", notification=firebase_messaging.AndroidNotification(
+                        channel_id="student_updates", tag=tag[:80], icon="ic_notification")))
+            firebase_messaging.send(outgoing, app=app_instance)
             logger.info("Android push accepted by Firebase")
         except firebase_messaging.UnregisteredError:
             logger.warning("Android push device token expired")
@@ -5689,7 +5724,34 @@ def _push_subscription_data(payload: PushSubscriptionCreate):
     return endpoint, json.dumps({"endpoint": endpoint, "keys": {key:payload.keys[key] for key in ("p256dh", "auth")}})
 
 
-def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[int], payload: DirectMessageCreate, media=None):
+def _notify_saved_direct_message(db: Session, message: DirectMessage):
+    sender_type, sender_id = message.sender_type, message.sender_id
+    recipient_type, recipient_id = message.recipient_type, message.recipient_id
+    if sender_type == "landlord" or recipient_type == "landlord":
+        _notify_market_message_by_push(db, recipient_type, recipient_id, message.id)
+    elif recipient_type in {"student", "lecturer"}:
+        notify_recipient = _notify_students_by_push if recipient_type == "student" else _notify_lecturers_by_push
+        notify_recipient(db, [recipient_id], "New Arounus message",
+            ("You have a new anonymous message." if message.is_anonymous
+             else f"You have a new message from {_message_person(db, sender_type, sender_id)}."),
+            _learning_message_url(recipient_type, message), f"message-{message.id}")
+
+
+def _notify_saved_direct_message_background(message_id: int):
+    """Run after the HTTP response, in a separate session; push is best effort."""
+    db = SessionLocal()
+    try:
+        message = db.get(DirectMessage, message_id)
+        if message is not None:
+            _notify_saved_direct_message(db, message)
+    except Exception:
+        db.rollback()
+        logging.getLogger("uvicorn.error").exception("Direct message notification failed")
+    finally:
+        db.close()
+
+
+def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[int], payload: DirectMessageCreate, media=None, background_tasks: Optional[BackgroundTasks] = None):
     recipient_type = payload.recipient_type.strip().lower()
     content = payload.content.strip()
     if recipient_type not in {"student", "lecturer", "landlord", "admin"} or not content or len(content) > 2000:
@@ -5716,26 +5778,45 @@ def _create_direct_message(db: Session, sender_type: str, sender_id: Optional[in
         media.id = secrets.token_urlsafe(18)
         message.media = media
     db.add(message); db.commit(); db.refresh(message)
-    if sender_type == "landlord" or recipient_type == "landlord":
-        _notify_market_message_by_push(db, recipient_type, recipient_id, message.id)
-    elif recipient_type in {"student", "lecturer"}:
-        notify_recipient = _notify_students_by_push if recipient_type == "student" else _notify_lecturers_by_push
-        notify_recipient(
-            db, [recipient_id],
-            "New Arounus message",
-            ("You have a new anonymous message." if message.is_anonymous
-             else f"You have a new message from {_message_person(db, sender_type, sender_id)}."),
-            _learning_message_url(recipient_type, message),
-            f"message-{message.id}",
-        )
-    return _message_dict(db, message, sender_type, sender_id)
+    result = _message_dict(db, message, sender_type, sender_id)
+    if background_tasks is not None:
+        background_tasks.add_task(_notify_saved_direct_message_background, message.id)
+    else:
+        _notify_saved_direct_message(db, message)
+    return result
 
 
-def _inbox(db: Session, kind: str, person_id: int, summary: bool = False):
-    rows = visible_messages(db).filter(
+def _learning_message_scope(db: Session, kind: str, person_id: int, peer_type: str = "", peer_id: int = 0, anonymous_id: int = 0):
+    rows = visible_messages(db)
+    if kind == "admin":
+        if peer_type or anonymous_id:
+            raise HTTPException(status_code=400, detail="Use the administrator inbox to review conversations")
+        return rows
+    rows = rows.filter(
         ((DirectMessage.recipient_type == kind) & (DirectMessage.recipient_id == person_id)) |
         ((DirectMessage.sender_type == kind) & (DirectMessage.sender_id == person_id))
-    ).order_by(DirectMessage.created_at.desc()).all()
+    )
+    if anonymous_id > 0:
+        return rows.filter(DirectMessage.id == anonymous_id, DirectMessage.recipient_type == kind,
+                           DirectMessage.recipient_id == person_id, DirectMessage.sender_type == "student",
+                           DirectMessage.is_anonymous.is_(True))
+    if peer_type:
+        if peer_type not in {"student", "lecturer", "landlord", "admin"} or (peer_type == "admin" and peer_id != 0) or (peer_type != "admin" and peer_id < 1):
+            raise HTTPException(status_code=400, detail="Choose a valid conversation")
+        incoming_peer = or_(DirectMessage.sender_id.is_(None), DirectMessage.sender_id == 0) if peer_type == "admin" else DirectMessage.sender_id == peer_id
+        return rows.filter(or_(
+            and_(DirectMessage.sender_type == kind, DirectMessage.sender_id == person_id,
+                 DirectMessage.recipient_type == peer_type, DirectMessage.recipient_id == peer_id),
+            and_(DirectMessage.recipient_type == kind, DirectMessage.recipient_id == person_id,
+                 DirectMessage.sender_type == peer_type, incoming_peer,
+                 ~and_(DirectMessage.sender_type == "student", DirectMessage.is_anonymous.is_(True)))))
+    return rows
+
+
+def _inbox_rows(db: Session, kind: str, person_id: int, rows, summary: bool = False):
+    if kind == "admin":
+        result = [_message_dict(db, row, kind, None) for row in rows]
+        return _conversation_summaries(result) if summary else result
     if summary:
         latest, unread = {}, {}
         for row in rows:
@@ -5747,6 +5828,42 @@ def _inbox(db: Session, kind: str, person_id: int, summary: bool = False):
         return [{**_conversation_summaries([_message_dict(db, row, kind, person_id)])[0],
                  "unread_count": unread[key]} for key, row in latest.items()]
     return [_message_dict(db, row, kind, person_id) for row in rows]
+
+
+def _inbox(db: Session, kind: str, person_id: int, summary: bool = False):
+    rows = _learning_message_scope(db, kind, person_id).order_by(DirectMessage.created_at.desc(), DirectMessage.id.desc()).all()
+    return _inbox_rows(db, kind, person_id, rows, summary)
+
+
+def _message_sync_revision(query, scope):
+    state = query.outerjoin(DirectMessageMedia, DirectMessageMedia.message_id == DirectMessage.id).with_entities(
+        func.count(DirectMessage.id), func.max(DirectMessage.id),
+        func.count(DirectMessage.delivered_at), func.max(DirectMessage.delivered_at),
+        func.count(DirectMessage.read_at), func.max(DirectMessage.read_at),
+        func.sum(DirectMessageMedia.expires_at),
+    ).one()
+    return hashlib.sha256(repr((scope, tuple(state))).encode()).hexdigest()
+
+
+def _pending_delivery_items(query):
+    pending = query.filter(DirectMessage.delivered_at.is_(None), DirectMessage.read_at.is_(None)).with_entities(
+        DirectMessage.id, DirectMessage.content).order_by(DirectMessage.id).limit(500).all()
+    return [{"id": message_id, "content": content} for message_id, content in pending]
+
+
+def _sync_learning_messages(db: Session, kind: str, person_id: int, revision: str = "", summary: bool = False,
+                            peer_type: str = "", peer_id: int = 0, anonymous_id: int = 0):
+    """Small revision check; serialize message history only when something changed."""
+    query = _learning_message_scope(db, kind, person_id, peer_type, peer_id, anonymous_id)
+    current_revision = _message_sync_revision(query, (kind, person_id, peer_type, peer_id, anonymous_id, summary))
+    # Include the actual pending message metadata, even on summary-only syncs.
+    # The client acknowledges receipt after obtaining this response, not before.
+    result = {"revision": current_revision, "changed": revision != current_revision,
+              "delivery_items": _pending_delivery_items(query.filter(DirectMessage.recipient_type == kind, DirectMessage.recipient_id == person_id))}
+    if result["changed"]:
+        rows = query.order_by(DirectMessage.created_at.desc(), DirectMessage.id.desc()).all()
+        result["items"] = _inbox_rows(db, kind, person_id, rows, summary)
+    return result
 
 
 def _conversation_summaries(messages: List[dict]) -> List[dict]:
@@ -5763,6 +5880,7 @@ def _conversation_summaries(messages: List[dict]) -> List[dict]:
              "peer_name": row["peer_name"], "peer_image_url": row.get("peer_image_url"),
              "created_at": row["created_at"], "content": row["content"][:100],
              "is_outgoing": row["is_outgoing"], "unread_count": unread[key],
+             "delivered_at": row.get("delivered_at"), "read_at": row.get("read_at"),
              "sender_type": row["sender_type"], "sender_id": row["sender_id"],
              "recipient_type": row["recipient_type"], "recipient_id": row["recipient_id"],
              "review_only": row.get("review_only", False)} for key, row in latest.items()]
@@ -6074,6 +6192,23 @@ def lecturer_messages(summary: bool = False, lecturer: Lecturer = Depends(requir
     return _inbox(db, "lecturer", lecturer.id, summary)
 
 
+@app.get("/student/messages/sync")
+def student_message_sync(revision: str = "", summary: bool = False, peer_type: str = "", peer_id: int = 0, anonymous_id: int = 0,
+                         student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _sync_learning_messages(db, "student", student.id, revision, summary, peer_type, peer_id, anonymous_id)
+
+
+@app.get("/lecturer/messages/sync")
+def lecturer_message_sync(revision: str = "", summary: bool = False, peer_type: str = "", peer_id: int = 0, anonymous_id: int = 0,
+                          lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _sync_learning_messages(db, "lecturer", lecturer.id, revision, summary, peer_type, peer_id, anonymous_id)
+
+
+@app.get("/admin/messages/sync")
+def admin_message_sync(revision: str = "", summary: bool = False, _pin_ok: bool = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _sync_learning_messages(db, "admin", 0, revision, summary)
+
+
 def _chat_pins(db: Session, owner_type: str, owner_id: int):
     rows = db.query(ChatPin).filter(ChatPin.owner_type == owner_type, ChatPin.owner_id == owner_id).all()
     return {"items": [{"peer_type": row.peer_type, "peer_id": row.peer_id, "pinned_at": row.pinned_at} for row in rows]}
@@ -6147,14 +6282,118 @@ class MessageReadRequest(BaseModel):
     message_ids: List[int] = Field(default_factory=list, max_length=500)
 
 
+class NotificationReplyRequest(BaseModel):
+    account_id: int = Field(gt=0)
+    message_id: int = Field(default=0, ge=0)
+    group_id: int = Field(default=0, ge=0)
+    group_message_id: int = Field(default=0, ge=0)
+    content: str = Field(min_length=1, max_length=2000)
+
+
+def _notification_reply_source(db: Session, role: str, person_id: int, account_id: int, message_id: int, group_id: int, group_message_id: int):
+    """Resolve the original incoming message, not a client-supplied recipient."""
+    if person_id != account_id:
+        raise HTTPException(status_code=403, detail="This notification belongs to a different account")
+    if message_id > 0 and group_id == 0 and group_message_id == 0:
+        row = visible_messages(db).filter(DirectMessage.id == message_id,
+            DirectMessage.recipient_type == role, DirectMessage.recipient_id == person_id,
+            DirectMessage.is_anonymous.is_(False)).first()
+        if row and row.sender_type in {"student", "lecturer", "landlord", "admin"}:
+            return "direct", row
+    elif message_id == 0 and group_id > 0 and group_message_id > 0:
+        _require_group(db, group_id, (role, person_id))
+        row = db.query(ChatGroupMessage).filter(ChatGroupMessage.id == group_message_id, ChatGroupMessage.group_id == group_id).first()
+        if row and (row.sender_type, int(row.sender_id or 0)) != (role, person_id):
+            return "group", row
+    raise HTTPException(status_code=404, detail="This message is no longer available for notification replies")
+
+
+def _notification_message_preview(db: Session, role: str, person_id: int, account_id: int, message_id: int, group_id: int, group_message_id: int):
+    kind, row = _notification_reply_source(db, role, person_id, account_id, message_id, group_id, group_message_id)
+    # This authenticated response is used to render private notification content.
+    # Requesting a preview is not evidence that a person has seen the message.
+    result = {"kind": kind, "content": row.content, "sender_name": _message_person(db, row.sender_type, row.sender_id), "can_reply": True}
+    if kind == "group":
+        group = db.get(ChatGroup, group_id)
+        result["group_name"] = group.name if group else "Group chat"
+    return result
+
+
+def _send_notification_reply(db: Session, role: str, account, payload: NotificationReplyRequest, background_tasks: BackgroundTasks):
+    kind, source = _notification_reply_source(db, role, account.id, payload.account_id, payload.message_id, payload.group_id, payload.group_message_id)
+    if kind == "group":
+        return _send_group_message(db, payload.group_id, (role, account.id), ChatGroupMessageCreate(content=payload.content), background_tasks)
+    direct = DirectMessageCreate(recipient_type=source.sender_type, recipient_id=int(source.sender_id or 0), content=payload.content, is_anonymous=False)
+    authorize = _allow_student_direct_message if role == "student" else _allow_lecturer_direct_message
+    authorize(db, account, direct)
+    sent = _create_direct_message(db, role, account.id, direct, background_tasks=background_tasks)
+    # A successful intentional reply is evidence the recipient opened/read the notification.
+    # A receipt failure must not make the already saved reply appear unsent.
+    try:
+        _read_open_messages(db, role, account.id, MessageReadRequest(message_ids=[payload.message_id]))
+    except Exception:
+        db.rollback()
+        logging.getLogger("uvicorn.error").exception("Notification reply read acknowledgement failed")
+    return sent
+
+
+@app.get("/student/notifications/chat-preview")
+def student_notification_preview(account_id: int, message_id: int = 0, group_id: int = 0, group_message_id: int = 0,
+                                 student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return JSONResponse(_notification_message_preview(db, "student", student.id, account_id, message_id, group_id, group_message_id), headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/lecturer/notifications/chat-preview")
+def lecturer_notification_preview(account_id: int, message_id: int = 0, group_id: int = 0, group_message_id: int = 0,
+                                  lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return JSONResponse(_notification_message_preview(db, "lecturer", lecturer.id, account_id, message_id, group_id, group_message_id), headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/student/notifications/reply")
+def student_notification_reply(payload: NotificationReplyRequest, background_tasks: BackgroundTasks,
+                               student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _send_notification_reply(db, "student", student, payload, background_tasks)
+
+
+@app.post("/lecturer/notifications/reply")
+def lecturer_notification_reply(payload: NotificationReplyRequest, background_tasks: BackgroundTasks,
+                                lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _send_notification_reply(db, "lecturer", lecturer, payload, background_tasks)
+
+
 def _read_open_messages(db: Session, kind: str, person_id: int, payload: MessageReadRequest):
+    now = datetime.now(timezone.utc).isoformat()
     rows = visible_messages(db).filter(DirectMessage.id.in_(payload.message_ids),
         DirectMessage.recipient_type == kind, DirectMessage.recipient_id == person_id,
-        DirectMessage.read_at.is_(None)).all()
-    for row in rows:
-        row.read_at = datetime.now(timezone.utc).isoformat()
+        DirectMessage.read_at.is_(None))
+    count = rows.update({DirectMessage.read_at: now, DirectMessage.delivered_at: func.coalesce(DirectMessage.delivered_at, now)}, synchronize_session=False)
     db.commit()
-    return {"ok": True, "read_count": len(rows)}
+    return {"ok": True, "read_count": count}
+
+
+def _mark_received_messages(db: Session, kind: str, person_id: int, payload: MessageReadRequest):
+    """Only the authenticated recipient can acknowledge delivery; no read claim."""
+    count = visible_messages(db).filter(DirectMessage.id.in_(payload.message_ids),
+        DirectMessage.recipient_type == kind, DirectMessage.recipient_id == person_id,
+        DirectMessage.delivered_at.is_(None), DirectMessage.read_at.is_(None)).update(
+            {DirectMessage.delivered_at: datetime.now(timezone.utc).isoformat()}, synchronize_session=False)
+    db.commit()
+    return {"ok": True, "delivered_count": count}
+
+
+@app.post("/student/messages/delivered")
+def student_delivered_messages(payload: MessageReadRequest, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _mark_received_messages(db, "student", student.id, payload)
+
+
+@app.post("/lecturer/messages/delivered")
+def lecturer_delivered_messages(payload: MessageReadRequest, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _mark_received_messages(db, "lecturer", lecturer.id, payload)
+
+
+@app.post("/admin/messages/delivered")
+def admin_delivered_messages(payload: MessageReadRequest, _pin_ok: bool = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _mark_received_messages(db, "admin", 0, payload)
 
 
 @app.post("/student/messages/read")
@@ -6205,7 +6444,7 @@ def _allow_landlord_direct_message(db, landlord, payload):
 
 def _register_direct_message_media_routes(prefix, role, account_dependency, authorize=None):
     async def send_media(
-        request: Request, recipient_type: str, recipient_id: int, kind: str,
+        request: Request, background_tasks: BackgroundTasks, recipient_type: str, recipient_id: int, kind: str,
         is_anonymous: bool = False, account=Depends(account_dependency), db: Session = Depends(get_db),
     ):
         media = await read_upload(request, kind)
@@ -6215,7 +6454,7 @@ def _register_direct_message_media_routes(prefix, role, account_dependency, auth
         def save():
             if authorize:
                 authorize(db, account, payload)
-            return _create_direct_message(db, role, None if role == "admin" else account.id, payload, media)
+            return _create_direct_message(db, role, None if role == "admin" else account.id, payload, media, background_tasks)
 
         return await run_in_threadpool(save)
 
@@ -6239,18 +6478,34 @@ _register_direct_message_media_routes("/admin/messages", "admin", require_lectur
 
 
 @app.post("/student/messages")
-def student_send_message(payload: DirectMessageCreate, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+def student_send_message(payload: DirectMessageCreate, background_tasks: BackgroundTasks, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
     _allow_student_direct_message(db, student, payload)
-    return _create_direct_message(db, "student", student.id, payload)
+    return _create_direct_message(db, "student", student.id, payload, background_tasks=background_tasks)
+
+
+def _provider_message_scope(db: Session, aliases):
+    return visible_messages(db).filter(
+        or_(_message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, aliases), _message_identity_filter(DirectMessage.sender_type, DirectMessage.sender_id, aliases)),
+        (DirectMessage.sender_type == "landlord") | (DirectMessage.recipient_type == "landlord"),
+    )
+
+
+@app.get("/marketing/provider/messages/sync")
+def provider_message_sync(revision: str = "", landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
+    aliases = _market_message_aliases(db, "landlord", landlord.id)
+    query = _provider_message_scope(db, aliases)
+    current = _message_sync_revision(query, ("market", landlord.id, sorted(aliases)))
+    result = {"revision": current, "changed": current != revision,
+              "delivery_items": _pending_delivery_items(query.filter(_message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, aliases)))}
+    if result["changed"]:
+        result["items"] = provider_messages(False, landlord, db)
+    return result
 
 
 @app.get("/marketing/provider/messages")
 def provider_messages(summary: bool = False, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
     aliases = _market_message_aliases(db, "landlord", landlord.id)
-    rows = visible_messages(db).filter(
-        or_(_message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, aliases), _message_identity_filter(DirectMessage.sender_type, DirectMessage.sender_id, aliases)),
-        (DirectMessage.sender_type == "landlord") | (DirectMessage.recipient_type == "landlord"),
-    ).order_by(DirectMessage.created_at.desc()).all()
+    rows = _provider_message_scope(db, aliases).order_by(DirectMessage.created_at.desc(), DirectMessage.id.desc()).all()
     if summary:
         student_ids = {row.sender_id if row.sender_type == "student" else row.recipient_id
                        for row in rows if row.sender_type == "student" or row.recipient_type == "student"}
@@ -6306,14 +6561,25 @@ def provider_messages(summary: bool = False, landlord: Landlord = Depends(requir
 @app.post("/marketing/provider/messages/read-items")
 def market_read_open_messages(payload: MessageReadRequest, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
     own = _market_message_aliases(db, "landlord", landlord.id)
+    now = datetime.now(timezone.utc).isoformat()
     rows = visible_messages(db).filter(DirectMessage.id.in_(payload.message_ids),
         _message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, own),
         or_(DirectMessage.sender_type == "landlord", DirectMessage.recipient_type == "landlord"),
-        DirectMessage.read_at.is_(None)).all()
-    for row in rows:
-        row.read_at = datetime.now(timezone.utc).isoformat()
+        DirectMessage.read_at.is_(None))
+    count = rows.update({DirectMessage.read_at: now, DirectMessage.delivered_at: func.coalesce(DirectMessage.delivered_at, now)}, synchronize_session=False)
     db.commit()
-    return {"ok": True, "read_count": len(rows)}
+    return {"ok": True, "read_count": count}
+
+
+@app.post("/marketing/provider/messages/delivered")
+def provider_delivered_messages(payload: MessageReadRequest, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
+    aliases = _market_message_aliases(db, "landlord", landlord.id)
+    count = _provider_message_scope(db, aliases).filter(DirectMessage.id.in_(payload.message_ids),
+        _message_identity_filter(DirectMessage.recipient_type, DirectMessage.recipient_id, aliases),
+        DirectMessage.delivered_at.is_(None), DirectMessage.read_at.is_(None)).update(
+            {DirectMessage.delivered_at: datetime.now(timezone.utc).isoformat()}, synchronize_session=False)
+    db.commit()
+    return {"ok": True, "delivered_count": count}
 
 
 @app.post("/marketing/provider/messages/read")
@@ -6347,9 +6613,9 @@ def provider_mark_thread_read(student_id: int, landlord: Landlord = Depends(requ
 
 
 @app.post("/marketing/provider/messages")
-def provider_send_message(payload: DirectMessageCreate, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
+def provider_send_message(payload: DirectMessageCreate, background_tasks: BackgroundTasks, landlord: Landlord = Depends(require_landlord_account), db: Session = Depends(get_db)):
     _allow_landlord_direct_message(db, landlord, payload)
-    return _create_direct_message(db, "landlord", landlord.id, payload)
+    return _create_direct_message(db, "landlord", landlord.id, payload, background_tasks=background_tasks)
 
 
 @app.post("/marketing/provider/messages/broadcast")
@@ -6426,9 +6692,9 @@ def student_unblock_message_account(payload: MessageBlockRequest, student: Stude
 
 
 @app.post("/lecturer/messages")
-def lecturer_send_message(payload: DirectMessageCreate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+def lecturer_send_message(payload: DirectMessageCreate, background_tasks: BackgroundTasks, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
     _allow_lecturer_direct_message(db, lecturer, payload)
-    return _create_direct_message(db, "lecturer", lecturer.id, payload)
+    return _create_direct_message(db, "lecturer", lecturer.id, payload, background_tasks=background_tasks)
 
 
 def _chat_actor(kind: str, person_id: Optional[int]):
@@ -6524,6 +6790,16 @@ def _group_detail(db: Session, group_id: int, actor: tuple[str, int]):
     return {"group": _group_summary(db, group, actor), "members": people, "items": items}
 
 
+def _group_message_sync(db: Session, group_id: int, actor: tuple[str, int], revision: str = ""):
+    group, _ = _require_group(db, group_id, actor)
+    count, latest_id = db.query(func.count(ChatGroupMessage.id), func.max(ChatGroupMessage.id)).filter(ChatGroupMessage.group_id == group_id).one()
+    current = hashlib.sha256(repr((group_id, group.updated_at, count, latest_id)).encode()).hexdigest()
+    response = {"revision": current, "changed": revision != current}
+    if response["changed"]:
+        response["items"] = _group_detail(db, group_id, actor)["items"]
+    return response
+
+
 def _update_chat_group(db: Session, group_id: int, actor: tuple[str, int], payload: ChatGroupUpdate):
     group, _ = _require_group(db, group_id, actor, admin_only=True)
     if payload.name is not None:
@@ -6559,15 +6835,8 @@ def _update_chat_group(db: Session, group_id: int, actor: tuple[str, int], paylo
     return _group_summary(db, group, actor)
 
 
-def _send_group_message(db: Session, group_id: int, actor: tuple[str, int], payload: ChatGroupMessageCreate):
-    group, _ = _require_group(db, group_id, actor)
-    content = payload.content.strip()
-    if not content:
-        raise HTTPException(status_code=400, detail="Enter a message")
-    message = ChatGroupMessage(group_id=group_id, sender_type=actor[0], sender_id=actor[1] if actor[0] != "admin" else None,
-                               content=content, created_at=datetime.now(timezone.utc).isoformat())
-    group.updated_at = message.created_at
-    db.add(message); db.commit(); db.refresh(message)
+def _notify_saved_group_message(db: Session, group, message: ChatGroupMessage, actor: tuple[str, int]):
+    group_id = group.id
     members = db.query(ChatGroupMember).filter(ChatGroupMember.group_id == group_id).all()
     student_ids = [m.member_id for m in members if m.member_type == "student" and (m.member_type, m.member_id) != actor]
     lecturer_ids = [m.member_id for m in members if m.member_type == "lecturer" and (m.member_type, m.member_id) != actor]
@@ -6579,6 +6848,35 @@ def _send_group_message(db: Session, group_id: int, actor: tuple[str, int], payl
     tag = f"group-message-{group_id}-{message.id}"
     _notify_students_by_push(db, student_ids, "New group message", notification_body, f"/students/messages?group={group_id}", tag)
     _notify_lecturers_by_push(db, lecturer_ids, "New group message", notification_body, f"/lecturers/messages?group={group_id}", tag)
+
+
+def _notify_saved_group_message_background(group_id: int, message_id: int, actor: tuple[str, int]):
+    db = SessionLocal()
+    try:
+        group = db.get(ChatGroup, group_id)
+        message = db.get(ChatGroupMessage, message_id)
+        if group is not None and message is not None:
+            _notify_saved_group_message(db, group, message, actor)
+    except Exception:
+        db.rollback()
+        logging.getLogger("uvicorn.error").exception("Group message notification failed")
+    finally:
+        db.close()
+
+
+def _send_group_message(db: Session, group_id: int, actor: tuple[str, int], payload: ChatGroupMessageCreate, background_tasks: Optional[BackgroundTasks] = None):
+    group, _ = _require_group(db, group_id, actor)
+    content = payload.content.strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="Enter a message")
+    message = ChatGroupMessage(group_id=group_id, sender_type=actor[0], sender_id=actor[1] if actor[0] != "admin" else None,
+                               content=content, created_at=datetime.now(timezone.utc).isoformat())
+    group.updated_at = message.created_at
+    db.add(message); db.commit(); db.refresh(message)
+    if background_tasks is not None:
+        background_tasks.add_task(_notify_saved_group_message_background, group_id, message.id, actor)
+    else:
+        _notify_saved_group_message(db, group, message, actor)
     return {"id": message.id, "sender_type": message.sender_type, "sender_id": message.sender_id,
             "sender_name": "Arounus Admin" if actor[0] == "admin" else _message_person(db, actor[0], actor[1]),
             "content": message.content, "created_at": message.created_at, "is_outgoing": True}
@@ -6628,14 +6926,19 @@ def student_chat_group(group_id: int, student: Student = Depends(require_student
     return _group_detail(db, group_id, _chat_actor("student", student.id))
 
 
+@app.get("/student/chat-groups/{group_id}/sync")
+def student_group_message_sync(group_id: int, revision: str = "", student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _group_message_sync(db, group_id, _chat_actor("student", student.id), revision)
+
+
 @app.patch("/student/chat-groups/{group_id}")
 def student_update_chat_group(group_id: int, payload: ChatGroupUpdate, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
     return _update_chat_group(db, group_id, _chat_actor("student", student.id), payload)
 
 
 @app.post("/student/chat-groups/{group_id}/messages")
-def student_send_group_message(group_id: int, payload: ChatGroupMessageCreate, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
-    return _send_group_message(db, group_id, _chat_actor("student", student.id), payload)
+def student_send_group_message(group_id: int, payload: ChatGroupMessageCreate, background_tasks: BackgroundTasks, student: Student = Depends(require_student_account), db: Session = Depends(get_db)):
+    return _send_group_message(db, group_id, _chat_actor("student", student.id), payload, background_tasks)
 
 
 @app.delete("/student/chat-groups/{group_id}")
@@ -6663,14 +6966,19 @@ def lecturer_chat_group(group_id: int, lecturer: Lecturer = Depends(require_lect
     return _group_detail(db, group_id, _chat_actor("lecturer", lecturer.id))
 
 
+@app.get("/lecturer/chat-groups/{group_id}/sync")
+def lecturer_group_message_sync(group_id: int, revision: str = "", lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _group_message_sync(db, group_id, _chat_actor("lecturer", lecturer.id), revision)
+
+
 @app.patch("/lecturer/chat-groups/{group_id}")
 def lecturer_update_chat_group(group_id: int, payload: ChatGroupUpdate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
     return _update_chat_group(db, group_id, _chat_actor("lecturer", lecturer.id), payload)
 
 
 @app.post("/lecturer/chat-groups/{group_id}/messages")
-def lecturer_send_group_message(group_id: int, payload: ChatGroupMessageCreate, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
-    return _send_group_message(db, group_id, _chat_actor("lecturer", lecturer.id), payload)
+def lecturer_send_group_message(group_id: int, payload: ChatGroupMessageCreate, background_tasks: BackgroundTasks, lecturer: Lecturer = Depends(require_lecturer_account), db: Session = Depends(get_db)):
+    return _send_group_message(db, group_id, _chat_actor("lecturer", lecturer.id), payload, background_tasks)
 
 
 @app.delete("/lecturer/chat-groups/{group_id}")
@@ -6698,14 +7006,19 @@ def admin_chat_group(group_id: int, _pin_ok: str = Depends(require_lecturer_pin)
     return _group_detail(db, group_id, ("admin", 0))
 
 
+@app.get("/admin/chat-groups/{group_id}/sync")
+def admin_group_message_sync(group_id: int, revision: str = "", _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _group_message_sync(db, group_id, ("admin", 0), revision)
+
+
 @app.patch("/admin/chat-groups/{group_id}")
 def admin_update_chat_group(group_id: int, payload: ChatGroupUpdate, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
     return _update_chat_group(db, group_id, ("admin", 0), payload)
 
 
 @app.post("/admin/chat-groups/{group_id}/messages")
-def admin_send_group_message(group_id: int, payload: ChatGroupMessageCreate, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
-    return _send_group_message(db, group_id, ("admin", 0), payload)
+def admin_send_group_message(group_id: int, payload: ChatGroupMessageCreate, background_tasks: BackgroundTasks, _pin_ok: str = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _send_group_message(db, group_id, ("admin", 0), payload, background_tasks)
 
 
 @app.delete("/admin/chat-groups/{group_id}")
@@ -6929,8 +7242,8 @@ def admin_messages(summary: bool = False, _pin_ok: bool = Depends(require_lectur
 
 
 @app.post("/admin/messages")
-def admin_send_message(payload: DirectMessageCreate, _pin_ok: bool = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
-    return _create_direct_message(db, "admin", None, payload)
+def admin_send_message(payload: DirectMessageCreate, background_tasks: BackgroundTasks, _pin_ok: bool = Depends(require_lecturer_pin), db: Session = Depends(get_db)):
+    return _create_direct_message(db, "admin", None, payload, background_tasks=background_tasks)
 
 
 @app.post("/admin/messages/broadcast")
@@ -10667,9 +10980,9 @@ def _root_frontend_page(request: Request):
 @app.get("/students/android/download", include_in_schema=False)
 def download_student_android_app():
     return FileResponse(
-        os.path.join("static", "downloads", "Arounus-Student-1.10.apk"),
+        os.path.join("static", "downloads", "Arounus-Student-1.11.apk"),
         media_type="application/vnd.android.package-archive",
-        filename="Arounus-Student-1.10.apk",
+        filename="Arounus-Student-1.11.apk",
         headers={"Cache-Control": "no-store"},
     )
 

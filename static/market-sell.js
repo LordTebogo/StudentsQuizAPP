@@ -306,6 +306,8 @@
       load:async showPreview=>{if(showPreview.initial)showPreview({rows:await request('/marketing/provider/messages?summary=true')});return {rows:await request('/marketing/provider/messages')};},
       canReply:t=>['student','lecturer','landlord'].includes(t.type),
       send:(t,text)=>request('/marketing/provider/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recipient_type:t.type,recipient_id:t.id,content:text,is_anonymous:false})}),
+      sync:revision=>request('/marketing/provider/messages/sync?revision='+encodeURIComponent(revision)),
+      delivered:message_ids=>request('/marketing/provider/messages/delivered',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message_ids})}),
       read:(t,rows)=>request('/marketing/provider/messages/read-items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message_ids:rows.map(m=>m.id)})}),
       onRead:()=>document.dispatchEvent(new Event('market-messages-updated'))
     });

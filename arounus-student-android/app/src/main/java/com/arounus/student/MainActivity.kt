@@ -2533,31 +2533,39 @@ class MainActivity : Activity() {
             pinsReady = true
         }
         request("/$role/chat-pins") { data -> applyPinData(data); render() }
+        var inboxRevision = ""
+        var directoryRefreshAt = System.currentTimeMillis()
         fun refreshConnections() {
             if (version != screenVersion || isDestroyed) return
             if (!chatForeground || offlineSession || token.isBlank()) {
-                sessionHandler.postDelayed({ refreshConnections() }, 20000)
+                sessionHandler.postDelayed({ refreshConnections() }, 2500)
                 return
             }
             val revision = pinRevision
+            val checkDirectory = System.currentTimeMillis() - directoryRefreshAt >= 30000L
+            val requestedRevision = inboxRevision
             thread {
                 runCatching { refreshSessionIfNeeded() }
-                val summaries = runCatching { rawFetch("/$role/messages?summary=true")?.let { JSONArray(it).objects() } }.getOrNull()
-                val directory = runCatching { rawFetch("/$role/message-people")?.let { JSONArray(it).objects() } }.getOrNull()
-                val freshGroups = runCatching { rawFetch("/$role/chat-groups")?.let { JSONObject(it).optJSONArray("items").objects() } }.getOrNull()
-                val freshPins = runCatching { rawFetch("/$role/chat-pins")?.let { JSONObject(it) } }.getOrNull()
+                val sync = runCatching { rawFetch("/$role/messages/sync?summary=true&revision=${Uri.encode(requestedRevision)}")?.let { JSONObject(it) } }.getOrNull()
+                val summaries = sync?.takeIf { it.optBoolean("changed") }?.optJSONArray("items")?.objects()
+                val directory = if (checkDirectory) runCatching { rawFetch("/$role/message-people")?.let { JSONArray(it).objects() } }.getOrNull() else null
+                val freshGroups = if (checkDirectory) runCatching { rawFetch("/$role/chat-groups")?.let { JSONObject(it).optJSONArray("items").objects() } }.getOrNull() else null
+                val freshPins = if (checkDirectory) runCatching { rawFetch("/$role/chat-pins")?.let { JSONObject(it) } }.getOrNull() else null
                 runOnUiThread {
                     if (version != screenVersion || isDestroyed) return@runOnUiThread
+                    sync?.let { inboxRevision = it.optString("revision") }
+                    if (checkDirectory) directoryRefreshAt = System.currentTimeMillis()
                     summaries?.let { items = it; loadingChats = false; updateUnreadMessageBadge(items.sumOf { row -> row.optInt("unread_count") }); updateNavigation() }
                     directory?.let { people = it; loadingPeople = false; directoryFailed = false }
                     freshGroups?.let { groups = it }
                     if (freshPins != null && revision == pinRevision && pinBusy.isEmpty()) applyPinData(freshPins)
-                    render()
-                    sessionHandler.postDelayed({ refreshConnections() }, 20000)
+                    if (summaries != null || directory != null || freshGroups != null || freshPins != null) render()
+                    sessionHandler.postDelayed({ refreshConnections() }, 2500)
                 }
+                sync?.let { acknowledgeChatDelivery(role, it) }
             }
         }
-        sessionHandler.postDelayed({ refreshConnections() }, 20000)
+        sessionHandler.postDelayed({ refreshConnections() }, 1000)
     }
 
     private fun registeredModuleCodes(person: JSONObject?): List<String> {
@@ -2772,22 +2780,61 @@ class MainActivity : Activity() {
                     request("/${chatRolePath()}/chat-groups/$id/leave", "POST") { showChatGroups() }
                 }.show()
         }
-        request("/${chatRolePath()}/chat-groups/$id") { data ->
-            val messages = data.optJSONArray("items") ?: JSONArray()
-            for (i in 0 until messages.length()) {
-                val item = messages.optJSONObject(i) ?: continue
-                val bubble = card()
-                bubble.addView(text(item.optString("sender_name"), 13f, cyan, true))
-                bubble.addView(text(item.optString("content"), 16f, ink))
-                bubble.addView(text(item.optString("created_at").take(16), 11f, muted))
+        val version = screenVersion
+        val role = chatRolePath()
+        val log = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(log)
+        val input = field("Message the group")
+        var revision = ""
+        var syncing = false
+        var sending = false
+        var generation = 0L
+        fun syncGroup() {
+            if (version != screenVersion || isDestroyed || !chatForeground || offlineSession || token.isBlank() || syncing || sending) return
+            syncing = true
+            val requested = revision
+            val started = generation
+            thread {
+                val data = runCatching { refreshSessionIfNeeded(); rawFetch("/$role/chat-groups/$id/sync?revision=${Uri.encode(requested)}", notFoundAsEmpty = true) }.getOrNull()
+                runOnUiThread {
+                    if (version != screenVersion || isDestroyed) return@runOnUiThread
+                    syncing = false
+                    if (data == "[]") { showChatGroups(); return@runOnUiThread }
+                    if (started != generation || data == null) return@runOnUiThread
+                    val result = runCatching { JSONObject(data) }.getOrNull() ?: return@runOnUiThread
+                    revision = result.optString("revision")
+                    if (result.optBoolean("changed")) {
+                        val scroll = pageScroll.scrollY
+                        val nearEnd = log.bottom - (scroll + pageScroll.height) < dp(90)
+                        log.removeAllViews()
+                        val items = result.optJSONArray("items").objects()
+                        if (items.isEmpty()) log.addView(text("Start your group conversation", 14f, muted), margin(14, 14))
+                        for (item in items) {
+                            val bubble = card(log)
+                            bubble.addView(text(item.optString("sender_name"), 13f, cyan, true))
+                            bubble.addView(text(item.optString("content"), 16f, ink))
+                            bubble.addView(text(item.optString("created_at").take(16), 11f, muted))
+                        }
+                        pageScroll.post { if (version == screenVersion) pageScroll.scrollTo(0, if (nearEnd) log.bottom else scroll) }
+                    }
+                }
             }
-            val input = field("Message")
-            button("Send") {
-                val value = input.text.toString().trim()
-                if (value.isNotBlank()) request("/${chatRolePath()}/chat-groups/$id/messages", "POST", JSONObject().put("content", value)) { showGroupThread(id, name, isAdmin) }
-            }
-            secondaryButton("Refresh messages") { showGroupThread(id, name, isAdmin) }
         }
+        button("Send") {
+            val value = input.text.toString().trim()
+            if (value.isNotBlank() && !sending) {
+                sending = true; generation++; input.setText("")
+                request("/$role/chat-groups/$id/messages", "POST", JSONObject().put("content", value), onFailure = {
+                    sending = false; if (input.text.isBlank()) input.setText(value)
+                }) { sending = false; generation++; revision = ""; syncGroup() }
+            }
+        }
+        secondaryButton("Refresh messages") { revision = ""; syncGroup() }
+        fun pollGroup() {
+            if (version != screenVersion || isDestroyed) return
+            syncGroup(); sessionHandler.postDelayed({ pollGroup() }, 2500L)
+        }
+        pollGroup()
     }
 
     private fun studyChip(container: LinearLayout, label: String, action: () -> Unit) {
@@ -2994,6 +3041,20 @@ class MainActivity : Activity() {
         searchIcon.visibility = View.INVISIBLE
         bottomBar.visibility = View.GONE
         pageScroll.setBackgroundColor(Color.WHITE)
+        val rolePath = chatRolePath()
+        val threadView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(threadView)
+        var serverMessages = mutableListOf<JSONObject>()
+        val pendingMessages = mutableListOf<JSONObject>()
+        var sending = false
+        var sendRevision = 0L
+        var loaded = false
+        var syncing = false
+        var reading = false
+        var revision = ""
+        var currentMediaIds = emptySet<String>()
+        lateinit var renderMessages: (Boolean) -> Unit
+        lateinit var syncConversation: () -> Unit
         if (anonymousId == null && type in setOf("student", "lecturer", "landlord", "admin")) {
             chatComposer.background = shape(chatSurface, 18, chatLine)
             chatComposer.visibility = View.VISIBLE
@@ -3013,7 +3074,7 @@ class MainActivity : Activity() {
                 minLines = 1; maxLines = 4; minimumHeight = dp(48)
                 filters = arrayOf(android.text.InputFilter.LengthFilter(2000))
                 setPadding(dp(13), dp(10), dp(13), dp(10))
-                background = shape(chatDark, 16, chatLine)
+                background = shape(Color.WHITE, 16, chatLine)
                 setText(previous?.first.orEmpty())
             }
             fun remember() { chatDrafts[key] = content.text.toString() to anonymous.isChecked }
@@ -3026,19 +3087,50 @@ class MainActivity : Activity() {
             val textRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             chatComposer.addView(textRow)
             textRow.addView(content, LinearLayout.LayoutParams(0, -2, 1f))
-            val send = chatAction("Send", 14f) {
+            lateinit var send: TextView
+            send = chatAction("Send", 14f) {
                 val value = content.text.toString().trim()
-                if (value.isNotEmpty()) {
+                if (value.isNotEmpty() && !sending) {
+                    if (offlineSession || token.isBlank()) {
+                        Toast.makeText(this, "Connect to Arounus to send a message.", Toast.LENGTH_SHORT).show()
+                        return@chatAction
+                    }
+                    val anonymousValue = anonymous.isChecked
                     val payload = JSONObject().put("recipient_type", type).put("recipient_id", id)
-                        .put("content", value).put("is_anonymous", anonymous.isChecked)
-                    request("/${chatRolePath()}/messages", "POST", payload) {
-                        chatDrafts[key] = "" to anonymous.isChecked
-                        showConversation(type, id, name)
+                        .put("content", value).put("is_anonymous", anonymousValue)
+                    val local = JSONObject().put("content", value).put("is_outgoing", true)
+                        .put("created_at", java.time.Instant.now().toString()).put("pending", true)
+                    pendingMessages.removeAll { it.optBoolean("failed") && it.optString("content") == value }
+                    pendingMessages.add(local)
+                    sending = true; sendRevision++; send.isEnabled = false; send.alpha = 0.65f
+                    content.setText(""); remember(); renderMessages(true)
+                    thread {
+                        val result = runCatching {
+                            refreshSessionIfNeeded()
+                            rawFetch("/$rolePath/messages", "POST", payload.toString())?.let { JSONObject(it) }
+                        }.getOrNull()
+                        runOnUiThread {
+                            if (version != screenVersion || isDestroyed) {
+                                if (!isDestroyed && result == null && chatDrafts[key]?.first.isNullOrBlank()) chatDrafts[key] = value to anonymousValue
+                                return@runOnUiThread
+                            }
+                            sending = false; sendRevision++; send.isEnabled = true; send.alpha = 1f; revision = ""
+                            if (result != null && result.optInt("id") > 0) {
+                                pendingMessages.remove(local)
+                                serverMessages.removeAll { it.optInt("id") == result.optInt("id") }
+                                serverMessages.add(result)
+                            } else {
+                                local.put("pending", false).put("failed", true)
+                                if (content.text.isBlank()) { content.setText(value); content.setSelection(content.text.length) }
+                                Toast.makeText(this, "Message not confirmed. Check your connection and retry.", Toast.LENGTH_SHORT).show()
+                            }
+                            renderMessages(true); syncConversation()
+                        }
                     }
                 }
             }.apply { contentDescription = "Send message" }
             textRow.addView(send, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-            val sent = { if (version == screenVersion) { remember(); showConversation(type, id, name) } }
+            val sent = { if (version == screenVersion) { remember(); revision = ""; syncConversation() } }
             val tools = LinearLayout(this).apply { setPadding(0, dp(7), 0, 0) }
             fun addAttachment(label: String, action: () -> Unit) {
                 val margin = if (tools.childCount == 0) 0 else dp(6)
@@ -3051,24 +3143,20 @@ class MainActivity : Activity() {
             chatComposer.addView(tools)
             if (accountType == "student") chatComposer.addView(anonymous)
         } else line(if (anonymousId != null) "This sender’s identity is private." else "Replies are unavailable for this conversation.")
-        val threadView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(threadView)
-        request("/${chatRolePath()}/messages") { data ->
-            val all = data.optJSONArray("items") ?: JSONArray()
-            val messages = (0 until all.length()).mapNotNull { all.optJSONObject(it) }
-                .filter {
-                    if (anonymousId != null) it.optInt("id") == anonymousId && it.isNull("peer_id")
-                    else it.optString("peer_type") == type && !it.isNull("peer_id") && it.optInt("peer_id") == id
-                }.reversed()
-            if (messages.isEmpty()) threadView.addView(text("Start your chat with $name", 14f, muted).apply {
+        renderMessages = { forceEnd ->
+            val scrollY = pageScroll.scrollY
+            val nearEnd = threadView.bottom - (scrollY + pageScroll.height) < dp(90)
+            val messages = (serverMessages + pendingMessages).sortedWith(compareBy<JSONObject> { it.optString("created_at") }.thenBy { it.optInt("id") })
+            val mediaIds = messages.mapNotNull { it.optJSONObject("media")?.optString("id")?.takeIf { mediaId -> mediaId.isNotBlank() } }.toSet()
+            (currentMediaIds - mediaIds).forEach { chatMedia.expire(it) }
+            currentMediaIds = mediaIds
+            threadView.removeAllViews()
+            if (messages.isEmpty()) threadView.addView(text(if (loaded) "Start your chat with $name" else "Connecting to chat...", 14f, muted).apply {
                 gravity = Gravity.CENTER; setPadding(dp(16), dp(65), dp(16), dp(16))
             })
-            val readIds = JSONArray()
-            val mediaRows = mutableMapOf<String, View>()
             var lastDay = ""
             for (item in messages) {
                 val outgoing = item.optBoolean("is_outgoing")
-                if (item.optBoolean("unread")) readIds.put(item.optInt("id"))
                 val day = item.optString("created_at").take(10)
                 if (day != lastDay) {
                     threadView.addView(text(day, 12f, muted).apply { gravity = Gravity.CENTER; setPadding(0, dp(18), 0, dp(10)) })
@@ -3091,11 +3179,11 @@ class MainActivity : Activity() {
                 if (media != null && mediaId.isNotBlank()) {
                     val kind = media.optString("kind")
                     fun removeMedia() {
-                        threadView.removeView(bubble)
-                        mediaRows.remove(mediaId)
-                        chatMedia.expire(mediaId)
+                        if (version == screenVersion && bubble.parent === threadView) {
+                            threadView.removeView(bubble)
+                            chatMedia.expire(mediaId)
+                        }
                     }
-                    mediaRows[mediaId] = bubble
                     val ends = media.optLong("expires_at", 0)
                     if (ends > 0) {
                         bubble.tag = ends
@@ -3112,36 +3200,100 @@ class MainActivity : Activity() {
                         }, { removeMedia() })
                     })
                 } else {
-                    bubble.addView(text(item.optString("content"), 16f, ink).apply {
+                    bubble.addView(text(item.optString("content"), 16f, if (outgoing) Color.WHITE else ink).apply {
                         maxWidth = minOf(dp(450), (resources.displayMetrics.widthPixels * 0.7f).toInt())
                     })
                 }
                 val time = item.optString("created_at").drop(11).take(5)
                 val read = !item.isNull("read_at") && item.optString("read_at").isNotBlank()
-                val ticks = if (!outgoing) "" else if (read) "  ✓✓" else "  ✓"
-                val delivery = if (!outgoing) "" else if (read) ", read" else ", sent"
-                bubble.addView(text(time + ticks, 11f, if (outgoing && read) chatLime else chatMuted).apply {
+                val delivered = !item.isNull("delivered_at") && item.optString("delivered_at").isNotBlank()
+                val delivery = when {
+                    !outgoing -> ""
+                    item.optBoolean("pending") -> "Sending"
+                    item.optBoolean("failed") -> "Not confirmed"
+                    read -> "\u2713\u2713 Seen"
+                    delivered -> "\u2713\u2713 Delivered"
+                    else -> "\u2713 Sent"
+                }
+                val footerColor = when {
+                    outgoing && read -> chatLime
+                    outgoing && item.optBoolean("failed") -> Color.rgb(255, 215, 208)
+                    outgoing -> Color.rgb(240, 233, 255)
+                    else -> chatMuted
+                }
+                bubble.addView(text(if (delivery.isBlank()) time else "$time  $delivery", 11f, footerColor).apply {
                     gravity = Gravity.END
-                    contentDescription = time + delivery
+                    contentDescription = if (delivery.isBlank()) time else "$time, ${delivery.replace("\u2713", "").trim()}"
                 }, margin(4, 0))
                 threadView.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
                     gravity = if (outgoing) Gravity.END else Gravity.START; topMargin = dp(7)
                 })
             }
-            watchMediaExpiry(version, threadView, mediaRows)
-            pageScroll.post { pageScroll.fullScroll(View.FOCUS_DOWN) }
-            if (readIds.length() > 0) thread { runCatching {
-                (URL("$base/${chatRolePath()}/messages/read").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"; doOutput = true; setRequestProperty(chatTokenHeader(), token); setRequestProperty("Content-Type", "application/json")
-                    outputStream.use { it.write(JSONObject().put("message_ids", readIds).toString().toByteArray(Charsets.UTF_8)) }
-                }.inputStream.close()
+            pageScroll.post {
+                if (version == screenVersion) pageScroll.scrollTo(0, if (forceEnd || nearEnd) threadView.bottom else scrollY)
             }
-                rawFetch("/${chatRolePath()}/messages/unread")?.let { payload ->
-                    val count = runCatching { JSONObject(payload).optInt("count") }.getOrDefault(unreadNav)
-                    updateUnreadMessageBadge(count)
+        }
+
+        fun markSeen() {
+            if (reading || !chatForeground || !hasWindowFocus() || updateGate.visibility == View.VISIBLE || version != screenVersion) return
+            val unreadIds = serverMessages.filter { it.optBoolean("unread") && !it.optBoolean("is_outgoing") }.map { it.optInt("id") }.filter { it > 0 }
+            if (unreadIds.isEmpty()) return
+            reading = true
+            thread {
+                val success = runCatching { postChatReceipts(rolePath, "read", unreadIds) }.getOrDefault(false)
+                val unread = if (success) runCatching { rawFetch("/$rolePath/messages/unread")?.let { JSONObject(it).optInt("count") } }.getOrNull() else null
+                runOnUiThread {
+                    if (version != screenVersion || isDestroyed) return@runOnUiThread
+                    reading = false
+                    if (success) serverMessages.filter { it.optInt("id") in unreadIds }.forEach { it.put("unread", false) }
+                    unread?.let { updateUnreadMessageBadge(it); updateNavigation() }
                 }
             }
         }
+        val threadQuery = if (anonymousId != null) "anonymous_id=$anonymousId" else "peer_type=${Uri.encode(type)}&peer_id=$id"
+        syncConversation = sync@{
+            if (version != screenVersion || isDestroyed || syncing || !chatForeground || offlineSession || token.isBlank()) return@sync
+            syncing = true
+            val requestedRevision = revision
+            val requestedSendRevision = sendRevision
+            thread {
+                val data = runCatching {
+                    refreshSessionIfNeeded()
+                    rawFetch("/$rolePath/messages/sync?$threadQuery&revision=${Uri.encode(requestedRevision)}")?.let { JSONObject(it) }
+                }.getOrNull()
+                runOnUiThread {
+                    if (version != screenVersion || isDestroyed) return@runOnUiThread
+                    syncing = false
+                    if (data != null && requestedSendRevision == sendRevision && !sending) {
+                        revision = data.optString("revision")
+                        if (data.optBoolean("changed")) {
+                            serverMessages = data.optJSONArray("items").objects().toMutableList()
+                            val firstLoad = !loaded
+                            loaded = true; renderMessages(firstLoad)
+                        }
+                        markSeen()
+                    } else if (!loaded && data == null) message("Connecting to chat. Retrying automatically.")
+                    if (data != null) message("")
+                }
+                data?.let { acknowledgeChatDelivery(rolePath, it) }
+            }
+        }
+        fun poll() {
+            if (version != screenVersion || isDestroyed) return
+            syncConversation()
+            sessionHandler.postDelayed({ poll() }, 2500L)
+        }
+        renderMessages(false)
+        poll()
+    }
+
+    private fun postChatReceipts(role: String, action: String, ids: List<Int>): Boolean = ids.distinct().chunked(500).all { batch ->
+        rawFetch("/$role/messages/$action", "POST", JSONObject().put("message_ids", JSONArray(batch)).toString()) != null
+    }
+
+    private fun acknowledgeChatDelivery(role: String, sync: JSONObject) {
+        val ids = sync.optJSONArray("delivery_items").objects().map { it.optInt("id") }.filter { it > 0 }
+        if (ids.isNotEmpty()) runCatching { postChatReceipts(role, "delivered", ids) }
     }
 
     private fun moduleStatus(type: String, moduleCodes: List<String>): String {

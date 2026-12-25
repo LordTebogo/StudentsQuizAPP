@@ -34,6 +34,7 @@
     pending: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
     failed: '<circle cx="12" cy="12" r="8"/><path d="M12 8v5m0 3h.01"/>',
     read: '<path d="m2 12 4 4 9-9m-4 8 2 2 9-9"/>',
+    delivered: '<path d="m2 12 4 4 9-9m-4 8 2 2 9-9"/>',
     sent: '<path d="m5 12 4 4L19 6"/>'
   };
   const icon = name => '<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + icons[name] + '</svg>';
@@ -586,6 +587,7 @@
   function mount(host, config) {
     host._arounusChat?.destroy();
     let rows=[],contacts=[],selected=null,filter='',unreadOnly=false,busy=false,loading=false,dead=false,timer,signature='',messagesLoaded=false;
+    let syncRevision='',lastDirectoryRefresh=0,deliverySending=false,sendRevision=0;
     const drafts=new Map(),readPending=new Set(),pending=new Map(); let threads=new Map();
     let pins=new Set(),pinRevision=0,pinsReady=false;const pinBusy=new Set();
     host.classList.add('arounus-chat');
@@ -773,12 +775,22 @@
     function remember() { const text=pane.querySelector('textarea'); if(text&&selected)drafts.set(selected,{text:text.value,anonymous:!!pane.querySelector('[name=anonymous]')?.checked}); }
     function canReply(t) { return !t.review && (t.id!=null || t.type==='admin') && (!config.canReply || config.canReply(t)); }
     async function markRead(t) {
-      if(!messagesLoaded||!t.unread||!config.read||readPending.has(t.key))return;
+      if(document.hidden||!host.classList.contains('chat-is-open')||!host.getClientRects().length||!messagesLoaded||!t.unread||!config.read||readPending.has(t.key))return;
       readPending.add(t.key);
       const unread=t.messages.filter(m=>m.unread);
-      try { await config.read(t,unread); const ids=new Set(unread.map(m=>m.id));rows.forEach(m=>{if(ids.has(m.id))m.unread=false}); const current=threads.get(t.key);if(current)current.unread=current.messages.filter(m=>m.unread).length;drawList();Promise.resolve(config.onRead?.()).catch(()=>{}); }
+      try { for(let i=0;i<unread.length;i+=500)await config.read(t,unread.slice(i,i+500)); const ids=new Set(unread.map(m=>m.id));rows.forEach(m=>{if(ids.has(m.id))m.unread=false}); const current=threads.get(t.key);if(current)current.unread=current.messages.filter(m=>m.unread).length;drawList();Promise.resolve(config.onRead?.()).catch(()=>{}); }
       catch (_) { status.textContent='Read status could not update. It will retry when this chat opens again.'; }
       finally {readPending.delete(t.key)}
+    }
+
+    async function acknowledgeDelivery(items) {
+      if(!config.delivered||deliverySending||dead||document.hidden)return;
+      const ids=[...new Set(items.map(m=>Number(m.id)).filter(id=>Number.isInteger(id)&&id>0))];
+      if(!ids.length)return;
+      deliverySending=true;
+      try { for(let i=0;i<ids.length;i+=500)await config.delivered(ids.slice(i,i+500)); }
+      catch (_) { /* The server keeps unacknowledged messages available for the next sync. */ }
+      finally { deliverySending=false; }
     }
 
     function renderTimeline(t) {
@@ -790,7 +802,7 @@
         const divider = day && day !== previousDay ? `<div class="chat-day">${esc(day)}</div>` : '';
         previousDay = day;
         const [state, symbol] = m.pending ? ['Sending', 'pending'] : m.failed ? ['Failed to send', 'failed'] :
-          m.read_at ? ['Read', 'read'] : ['Sent', 'sent'];
+          m.read_at ? ['Seen', 'read'] : m.delivered_at ? ['Delivered', 'delivered'] : ['Sent', 'sent'];
         return `${divider}<article class="chat-bubble ${m.is_outgoing ? 'chat-sent' : 'chat-received'}"
           ${m.local_key ? `data-local-key="${esc(m.local_key)}"` : ''}>
           ${t.review ? `<strong>${esc(m.sender_name)}</strong>` : ''}
@@ -802,7 +814,7 @@
           <div class="chat-meta">
             ${m.is_anonymous ? '<span>Anonymous \u00b7</span>' : ''}
             <time datetime="${esc(m.created_at)}">${esc(date(m.created_at))}</time>
-            ${m.is_outgoing ? `<span class="chat-delivery" role="img" data-state="${state}" aria-label="${state}" title="${state}">${icon(symbol)}</span>` : ''}
+            ${m.is_outgoing ? `<span class="chat-delivery" data-state="${state}" title="${state}">${icon(symbol)}<span>${state}</span></span>` : ''}
           </div>
         </article>`;
       }).join('');
@@ -863,10 +875,7 @@
       pane.querySelectorAll('[data-compose-media]').forEach(button => button.onclick = () => {
         media.compose(t, button.dataset.composeMedia, !!pane.querySelector('[name=anonymous]')?.checked);
       });
-      pane.querySelectorAll('[data-open-media]').forEach(button => button.onclick = () => {
-        const item = t.messages.find(message => message.media?.id === button.dataset.openMedia);
-        if (item && !isExpired(item)) media.play(item.media);
-      });
+      bindTimelineMedia(t);
       pane.querySelector('textarea')?.addEventListener('input', remember);
       pane.querySelector('[name=anonymous]')?.addEventListener('change', remember);
       const sendButton = pane.querySelector('.chat-send');
@@ -883,10 +892,11 @@
       const local={local_key:localKey,id:localKey,peer_type:t.type,peer_id:t.id,peer_name:t.name,peer_image_url:t.image,
         content:text,is_outgoing:true,is_anonymous:anonymous,created_at:new Date().toISOString(),pending:true};
       for(const [oldKey,item] of pending)if(item.failed&&keyFor(item)===key&&item.content===text)pending.delete(oldKey);
-      busy=true;drafts.set(key,{text:'',anonymous});form.elements.message.value='';pending.set(localKey,local);build();if(selected===key)open(key);status.textContent='';
+      busy=true;sendRevision++;drafts.set(key,{text:'',anonymous});form.elements.message.value='';pending.set(localKey,local);build();if(selected===key)open(key);status.textContent='';
       try {
         const sent=await config.send(t,text,anonymous);
-        pending.delete(localKey);
+        pending.delete(localKey);sendRevision++;
+        rows=rows.filter(row=>row.id!==sent.id);
         rows.push({...sent,peer_type:t.type,peer_id:t.id,peer_name:t.name,peer_image_url:t.image,is_outgoing:true,unread:false});
         build();if(selected===key&&host.classList.contains('chat-is-open')){remember();open(key)}refresh();
       } catch(error) {
@@ -898,10 +908,42 @@
         status.textContent=error.message||'Message could not send. Your text is ready to retry.';
       } finally {busy=false;const button=pane.querySelector('.chat-send');if(button)button.disabled=false}
     }
+    function bindTimelineMedia(t) {
+      pane.querySelectorAll('[data-open-media]').forEach(button => button.onclick = () => {
+        const item = t.messages.find(message => message.media?.id === button.dataset.openMedia);
+        if (item && !isExpired(item)) media.play(item.media);
+      });
+    }
+    function updateTimeline() {
+      if(!selected||!host.classList.contains('chat-is-open'))return;
+      const t=threads.get(selected),log=pane.querySelector('.chat-log');
+      if(!t||!log)return;
+      const scroll=log.scrollTop, nearEnd=log.scrollHeight-log.scrollTop-log.clientHeight<60;
+      log.innerHTML=renderTimeline(t);bindTimelineMedia(t);
+      log.scrollTop=nearEnd?log.scrollHeight:scroll;
+      markRead(t);
+    }
+    async function quickRefresh() {
+      if(!config.sync||loading||busy||dead||!messagesLoaded)return;
+      loading=true;const started=sendRevision;
+      try {
+        const result=await config.sync(syncRevision);
+        if(dead)return;
+        acknowledgeDelivery(result.delivery_items||[]);
+        if(started!==sendRevision)return;
+        syncRevision=result.revision||'';
+        if(result.changed&&Array.isArray(result.items)) {
+          rows=result.items;build();updateTimeline();
+        } else if(selected&&host.classList.contains('chat-is-open')) {
+          const t=threads.get(selected);if(t)markRead(t);
+        }
+      } catch (_) { /* The next quick sync retries without clearing the active chat. */ }
+      finally { loading=false; }
+    }
     async function refresh() {
       if(loading||dead)return;loading=true;const button=host.querySelector('.chat-refresh');button.disabled=true;
-      const revision=pinRevision;
-      try {const showPreview=preview=>{if(dead||messagesLoaded)return;rows=preview.rows||[];if(preview.contacts)contacts=preview.contacts;applyPins(preview.pins,revision);build()};showPreview.initial=!messagesLoaded;const result=await config.load(showPreview);if(dead)return;remember();rows=result.rows||[];if(result.contacts)contacts=result.contacts;applyPins(result.pins,revision);messagesLoaded=true;const next=JSON.stringify(result);const changed=signature!==next;signature=next;build();if(selected&&(changed||pane.querySelector('[role="status"]'))&&!busy&&host.classList.contains('chat-is-open')){const log=pane.querySelector('.chat-log'),scroll=log?.scrollTop||0,nearEnd=!log||log.scrollHeight-log.scrollTop-log.clientHeight<60;const text=pane.querySelector('textarea'),active=document.activeElement===text,start=text?.selectionStart,end=text?.selectionEnd;open(selected);if(!nearEnd&&pane.querySelector('.chat-log'))pane.querySelector('.chat-log').scrollTop=scroll;if(active){const nextText=pane.querySelector('textarea');nextText?.focus();nextText?.setSelectionRange(start,end)}}status.textContent='';}
+      const revision=pinRevision,started=sendRevision;
+      try {const showPreview=preview=>{if(dead||messagesLoaded)return;rows=preview.rows||[];if(preview.contacts)contacts=preview.contacts;applyPins(preview.pins,revision);build()};showPreview.initial=!messagesLoaded;const result=await config.load(showPreview);if(dead)return;lastDirectoryRefresh=Date.now();syncRevision='';acknowledgeDelivery((result.rows||[]).filter(m=>m.unread&&!m.is_outgoing&&!m.review_only&&!m.delivered_at&&!m.read_at));if(started!==sendRevision)return;remember();rows=result.rows||[];if(result.contacts)contacts=result.contacts;applyPins(result.pins,revision);messagesLoaded=true;const next=JSON.stringify(result);const changed=signature!==next;signature=next;build();if(selected&&(changed||pane.querySelector('[role="status"]'))&&!busy&&host.classList.contains('chat-is-open')){const log=pane.querySelector('.chat-log'),scroll=log?.scrollTop||0,nearEnd=!log||log.scrollHeight-log.scrollTop-log.clientHeight<60;const text=pane.querySelector('textarea'),active=document.activeElement===text,start=text?.selectionStart,end=text?.selectionEnd;open(selected);if(!nearEnd&&pane.querySelector('.chat-log'))pane.querySelector('.chat-log').scrollTop=scroll;if(active){const nextText=pane.querySelector('textarea');nextText?.focus();nextText?.setSelectionRange(start,end)}}status.textContent='';}
       catch(error){status.textContent=error.message||'Chats could not load. Try refreshing.';if(!messagesLoaded){const log=pane.querySelector('.chat-log');if(log)log.innerHTML='<div class="chat-empty" role="alert">Messages could not load. Try refreshing.</div>';if(!threads.size)list.innerHTML='<div class="chat-empty" role="alert">Chats could not load. Try refreshing.</div>'}}
       finally{loading=false;if(!dead)button.disabled=false}
     }
@@ -930,8 +972,10 @@
       status.textContent='This conversation or message is no longer available on your account.';
       return false;
     }
-    timer=setInterval(()=>{if(!host.isConnected){api.destroy();return}if(!document.hidden&&!host.closest('[hidden],.hidden')&&(!host.closest('dialog')||host.closest('dialog').open)&&host.getClientRects().length)refresh()},20000);
-    const api={refresh,openNotificationTarget,open:(type,id,name,image,module_codes)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image,module_codes:module_codes||[]});build()}open(key,true)},isPinned:(type,id)=>pins.has(`${type}:${id}`),togglePin:(type,id)=>togglePin({type,id,key:`${type}:${id}`}),destroy:()=>{dead=true;clearInterval(timer);clearTimeout(expiryTimer);media?.destroy();peopleDialog?.remove();drafts.clear()},get count(){return rows.length}};
+    function pollVisible(){if(!host.isConnected){api.destroy();return}if(!document.hidden&&!host.closest('[hidden],.hidden')&&(!host.closest('dialog')||host.closest('dialog').open)&&host.getClientRects().length){if(!config.sync||!messagesLoaded||Date.now()-lastDirectoryRefresh>=30000)refresh();else quickRefresh();}}
+    timer=setInterval(pollVisible,config.sync?2500:10000);
+    document.addEventListener('visibilitychange',pollVisible);
+    const api={refresh,openNotificationTarget,open:(type,id,name,image,module_codes)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image,module_codes:module_codes||[]});build()}open(key,true)},isPinned:(type,id)=>pins.has(`${type}:${id}`),togglePin:(type,id)=>togglePin({type,id,key:`${type}:${id}`}),destroy:()=>{dead=true;clearInterval(timer);document.removeEventListener('visibilitychange',pollVisible);clearTimeout(expiryTimer);media?.destroy();peopleDialog?.remove();drafts.clear()},get count(){return rows.length}};
     host._arounusChat=api;api.ready=refresh();return api;
   }
   window.ArounusChat={mount,avatar,mediaApi};
@@ -984,6 +1028,8 @@ window.ArounusChat.installWorkspace = role => {
       openRobot:()=>openWorkspaceTool('robot'),
       canReply:t=>role==='admin'||['student','lecturer','landlord','admin'].includes(t.type),
       send:(t,content,is_anonymous)=>post('/'+role+'/messages',{recipient_type:t.type,recipient_id:t.id||0,content,is_anonymous}),
+      sync:revision=>request('/'+role+'/messages/sync?revision='+encodeURIComponent(revision)),
+      delivered:message_ids=>post('/'+role+'/messages/delivered',{message_ids}),
       read:(t,rows)=>post('/'+role+'/messages/read',{message_ids:rows.map(m=>m.id)}),
       onRead:()=>{document.dispatchEvent(new Event('arounus-messages-read'))}
     });
@@ -997,8 +1043,12 @@ window.ArounusChat.installWorkspace = role => {
     const path=tail=>'/'+role+'/'+tail;
     const searchPeople=q=>request(role==='admin'?'/admin/chat-people?q='+encodeURIComponent(q):path('message-people?q='+encodeURIComponent(q)));
     const groupList=toolsPanel.querySelector('[data-group-list]'), groupThread=toolsPanel.querySelector('[data-group-thread]');
+    let activeGroupId=null,groupRevision='',groupSyncTimer=null,groupSyncBusy=false,groupRequest=0;
+    function stopGroupSync(){activeGroupId=null;groupRevision='';groupRequest++;clearInterval(groupSyncTimer);groupSyncTimer=null}
+    toolsPanel.addEventListener('close',stopGroupSync);
     function openWorkspaceTool(kind,id){
       const group=kind==='group';
+      stopGroupSync();
       toolsPanel.querySelector('[data-group-panel]').hidden=!group;
       toolsPanel.querySelector('[data-robot-panel]').hidden=group;
       const title=group?'Group chats':'Study buddy';
@@ -1046,14 +1096,30 @@ window.ArounusChat.installWorkspace = role => {
         const group=await post(path('chat-groups'),{name:name.trim(),module_code,members});await chat.refresh();await loadGroups();await openGroup(group.id);
       }catch(error){alert(error.message)}
     };
+    function renderGroupMessages(log,items){
+      if(!log)return;
+      const nearEnd=log.scrollHeight-log.scrollTop-log.clientHeight<60,scroll=log.scrollTop;
+      log.replaceChildren();
+      for(const row of items||[]){const item=document.createElement('div');item.className='group-message';item.textContent=row.sender_name+': '+row.content;log.append(item)}
+      log.scrollTop=nearEnd?log.scrollHeight:scroll;
+    }
+    async function syncGroupMessages(){
+      if(groupSyncBusy||!activeGroupId||!toolsPanel.open||document.hidden||!groupThread.querySelector('.group-message-log'))return;
+      const id=activeGroupId,requestNumber=groupRequest;groupSyncBusy=true;
+      try{const result=await request(path('chat-groups/'+id+'/sync?revision='+encodeURIComponent(groupRevision)));if(activeGroupId!==id||requestNumber!==groupRequest)return;groupRevision=result.revision||'';if(result.changed)renderGroupMessages(groupThread.querySelector('.group-message-log'),result.items)}catch(_){}
+      finally{groupSyncBusy=false}
+    }
     async function openGroup(id){
+      stopGroupSync();activeGroupId=id;const requestNumber=groupRequest;
       try{
         const detail=await request(path('chat-groups/'+id)),group=detail.group;
+        if(activeGroupId!==id||requestNumber!==groupRequest||!toolsPanel.open)return;
         groupThread.innerHTML='<h3>'+esc(group.name)+'</h3><div class="group-message-log"></div><form class="group-message-form"><input name="message" required maxlength="2000" placeholder="Message the group"><button type="submit" class="btn">Send</button></form><button type="button" class="btn secondary" data-refresh>Refresh</button>';
         const log=groupThread.querySelector('.group-message-log');
-        for(const row of detail.items||[]){const item=document.createElement('div');item.className='group-message';item.textContent=row.sender_name+': '+row.content;log.append(item)}
-        groupThread.querySelector('form').onsubmit=async e=>{e.preventDefault();const value=e.target.elements.message.value.trim();if(value){await post(path('chat-groups/'+id+'/messages'),{content:value});await chat.refresh();await loadGroups();await openGroup(id)}};
-        groupThread.querySelector('[data-refresh]').onclick=()=>openGroup(id);
+        renderGroupMessages(log,detail.items);
+        groupThread.querySelector('form').onsubmit=async e=>{e.preventDefault();const input=e.target.elements.message,submit=e.target.querySelector('[type=submit]'),value=input.value.trim();if(!value||submit.disabled)return;submit.disabled=true;input.value='';try{await post(path('chat-groups/'+id+'/messages'),{content:value});groupRevision='';await syncGroupMessages();chat.refresh();loadGroups()}catch(error){if(!input.value)input.value=value;alert(error.message)}finally{submit.disabled=false}};
+        groupThread.querySelector('[data-refresh]').onclick=()=>{groupRevision='';syncGroupMessages()};
+        groupSyncTimer=setInterval(syncGroupMessages,2500);
         if(group.is_admin){
           const controls=document.createElement('div');controls.className='chat-workspace-tools';
           for(const [label,action] of [
@@ -1065,7 +1131,7 @@ window.ArounusChat.installWorkspace = role => {
           groupThread.append(controls);
         }
         if(group.is_member){const leave=document.createElement('button');leave.type='button';leave.className='btn secondary';leave.textContent='Leave group';leave.onclick=async()=>{if(!confirm('Leave '+group.name+'? Another member will become admin if needed.'))return;try{await post(path('chat-groups/'+id+'/leave'),{});groupThread.replaceChildren();await chat.refresh();await loadGroups()}catch(error){alert(error.message)}};groupThread.append(leave)}
-      }catch(error){groupThread.textContent=error.message}
+      }catch(error){if(requestNumber===groupRequest){stopGroupSync();groupThread.textContent=error.message}}
     }
     const toolParams=new URLSearchParams(location.search);
     const requestedGroup=toolParams.get('group');

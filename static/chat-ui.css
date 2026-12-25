@@ -352,9 +352,10 @@
   color: #fff;
 }
 .chat-sent .chat-meta { color: #f0e9ff; }
-.chat-delivery { display: inline-flex; }
+.chat-delivery { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .chat-delivery .chat-icon { width: 15px; height: 15px; }
-.chat-delivery[data-state="Read"] { color: var(--chat-lime); }
+.chat-delivery[data-state="Delivered"] { color: #f0e9ff; }
+.chat-delivery[data-state="Seen"], .chat-delivery[data-state="Read"] { color: var(--chat-lime); font-weight: 700; }
 .chat-delivery[data-state="Failed to send"] { color: #ffd9d2; }
 
 .arounus-chat .chat-composer {

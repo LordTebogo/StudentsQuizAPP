@@ -30,6 +30,8 @@
       media:ArounusChat.mediaApi(request, '/'+role+'/messages'),
       canReply:t=>['admin','student','lecturer','landlord'].includes(t.type),
       send:(t,content,is_anonymous)=>request('/'+role+'/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recipient_type:t.type,recipient_id:t.id||0,content,is_anonymous})}),
+      sync:revision=>request('/'+role+'/messages/sync?revision='+encodeURIComponent(revision)),
+      delivered:message_ids=>request('/'+role+'/messages/delivered',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message_ids})}),
       read:(t,rows)=>request('/'+role+'/messages/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message_ids:rows.map(m=>m.id)})}),
       onRead:()=>request('/'+role+'/messages/unread').then(result=>{const badge=document.getElementById('homeMessageCount');badge.textContent=result.count;badge.classList.toggle('hidden',!result.count)})
     });
