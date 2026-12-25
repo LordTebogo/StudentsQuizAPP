@@ -758,7 +758,7 @@
         list.innerHTML = '<div class="chat-empty" role="status">Loading chats.</div>';
       } else {
         const [title, help] = filter ? ['No matching chats', 'Try another name or module code.'] :
-          unreadOnly ? ['You're all caught up', 'New unread chats will appear here.'] :
+          unreadOnly ? ["You're all caught up", 'New unread chats will appear here.'] :
           config.connect ? ['No registered people found', 'Refresh to try again.'] : ['No conversations yet', 'Messages will appear here when someone gets in touch.'];
         list.innerHTML = `<div class="chat-empty"><strong>${title}</strong><p>${help}</p></div>`;
       }

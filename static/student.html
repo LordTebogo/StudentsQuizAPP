@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="theme-color" content="#f5f8f6"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="icon" type="image/png" href="/static/icons/favicon-96x96.png?v=5"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v=5"><link rel="manifest" href="/static/manifest.webmanifest"><title>Student — Arounus</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/ui.css?v=2"><script defer src="/static/experience.js?v=20"></script><script defer src="/static/username-suggestion.js"></script>  <link rel="stylesheet" href="/static/mathlive-fonts.css?v=1">
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="theme-color" content="#f5f8f6"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="icon" type="image/png" href="/static/icons/favicon-96x96.png?v=5"><link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v=5"><link rel="manifest" href="/static/manifest.webmanifest"><title>Student — Arounus</title><link rel="stylesheet" href="/static/style.css"><link rel="stylesheet" href="/static/ui.css?v=2"><script defer src="/static/experience.js?v=21"></script><script defer src="/static/username-suggestion.js"></script>  <link rel="stylesheet" href="/static/mathlive-fonts.css?v=1">
 <script src="/static/app-traffic.js?v=1" defer></script>
 <link rel="stylesheet" href="/static/site-footer.css?v=2">
 <link rel="stylesheet" href="/static/learning-library.css?v=1">
 <link rel="stylesheet" href="/static/student-library.css?v=6">
 <link rel="stylesheet" href="/static/profile-menu.css?v=1"><script src="/static/profile-menu.js?v=3"></script>
-<link rel="stylesheet" href="/static/student-dashboard.css?v=2">
+<link rel="stylesheet" href="/static/student-dashboard.css?v=3">
 </head>
 <script>if(sessionStorage.getItem('studentToken'))document.documentElement.classList.add('student-session-loading')</script>
 <body class="student-page">
@@ -156,7 +156,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if(token)api('/student/me',{},true).then(enterApp).catch(()=>{sessionStorage.removeItem('studentToken');token=null;location.replace('/?'+new URLSearchParams({role:'learner',next:location.pathname+location.search}))});
 }, {once:true});
 </script><script src="/static/module-live.js?v=2"></script><link rel="stylesheet" href="/static/module-live.css"><script src="/static/student-library.js?v=16"></script>
-<script src="/static/student-dashboard.js?v=2"></script><footer class="site-footer arounus-footer" aria-label="Arounus footer">
+<script src="/static/student-dashboard.js?v=3"></script><footer class="site-footer arounus-footer" aria-label="Arounus footer">
   <div class="arounus-footer__grid">
     <div class="arounus-footer__about">
       <a class="arounus-footer__brand" href="/" aria-label="Arounus home"><img src="/branding/logo" alt="" width="44" height="44" loading="lazy"><span>Aroun<strong>us</strong><small>Around us</small></span></a>

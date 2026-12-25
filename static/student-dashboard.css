@@ -94,10 +94,14 @@ body.student-page.nucleocampus-ui, body.student-lessons-page.nucleocampus-ui {
 .student-page #learnerSearchCard .sd-search-icon { position: absolute; left: 14px; bottom: 12px; margin: 0; display: grid; place-items: center; color: #086f60; pointer-events: none; }
 .student-page .sd-home :focus-visible, .student-page .sd-sidebar :focus-visible { outline: 3px solid #7964bd; outline-offset: 3px; }
 @media (min-width: 1100px) {
-  .student-page #appWrap.sd-shell { width: min(1580px, calc(100% - 48px)); max-width: none; margin: 0 auto; padding: 16px 0 72px 254px; }
+  .student-page #appWrap.sd-shell {
+    display: grid; grid-template-columns: 230px minmax(0, 1fr); column-gap: 24px; align-items: start;
+    width: min(1580px, calc(100% - 48px)); max-width: none; margin: 0 auto; padding: 16px 0 72px;
+  }
+  .student-page #appWrap.sd-shell > :not(.sd-sidebar) { grid-column: 2; min-width: 0; }
   .student-page .sd-sidebar {
-    position: fixed; z-index: 35; left: max(24px, calc((100vw - 1580px) / 2)); top: 16px;
-    display: flex; flex-direction: column; gap: 22px; width: 230px; height: calc(100vh - 32px);
+    position: sticky; z-index: 35; grid-column: 1; grid-row: 1 / span 40; top: 16px; left: auto;
+    align-self: start; display: flex; flex-direction: column; gap: 22px; width: 230px; height: auto; max-height: calc(100vh - 32px);
     padding: 19px 13px; overflow-y: auto; border: 1px solid var(--sd-line); border-radius: 21px;
     background: #fff; box-shadow: var(--sd-shadow);
   }
@@ -119,7 +123,8 @@ body.student-page.nucleocampus-ui, body.student-lessons-page.nucleocampus-ui {
   .student-page #appWrap.sd-shell > header.top { min-height: 60px; top: 16px; margin: 0 0 18px; padding: 6px 12px 6px 18px; border-radius: 16px; }
   .student-page .sd-shell > header.top > .brand-group, .student-page .sd-shell > header.top nav > a { display: none; }
   .student-page .sd-shell > header.top nav { margin-left: auto; }
-  .student-page #appWrap.quiz-focus { width: min(980px, calc(100% - 48px)); padding-left: 0; }
+  .student-page #appWrap.quiz-focus { display: block; width: min(980px, calc(100% - 48px)); padding-left: 0; }
+  .student-page #appWrap.quiz-focus .sd-sidebar { display: none; }
 }
 @media (max-width: 820px) {
   .student-page #appWrap:not(.quiz-focus) header.top .experience-nav > a.student-icon-link[aria-label="Messages"] { display: inline-flex !important; }
