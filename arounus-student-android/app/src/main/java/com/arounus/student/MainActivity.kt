@@ -41,6 +41,11 @@ import com.google.firebase.messaging.FirebaseMessaging
 
 class MainActivity : Activity() {
     private val base = "https://arounus.com"
+    private lateinit var updateGate: FrameLayout
+    private var updateCheckInFlight = false
+    private var updateRequiredVersion = 0L
+    private var updateRequiredName = ""
+    private var updateDownloadUrl = "$base/students/android/download"
     private lateinit var body: LinearLayout
     private lateinit var status: TextView
     private lateinit var topBar: LinearLayout
@@ -123,6 +128,16 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("student", MODE_PRIVATE)
         accountType = prefs.getString("account_type", "student") ?: "student"
         token = prefs.getString(if (accountType == "lecturer") "lecturer_token" else "token", "") ?: ""
+        val updatePrefs = getSharedPreferences("student_app_updates", MODE_PRIVATE)
+        updateRequiredVersion = updatePrefs.getLong("required_version_code", 0L)
+        updateRequiredName = updatePrefs.getString("required_version_name", "") ?: ""
+        updateDownloadUrl = updatePrefs.getString("download_url", updateDownloadUrl) ?: updateDownloadUrl
+        if (updateRequiredVersion > 0L && BuildConfig.VERSION_CODE.toLong() >= updateRequiredVersion) {
+            updatePrefs.edit().clear().apply()
+            updateRequiredVersion = 0L
+            updateRequiredName = ""
+            updateDownloadUrl = "$base/students/android/download"
+        }
         activeModule = getSharedPreferences("student", MODE_PRIVATE).getString("active_module", "") ?: ""
         offlineLibrary = OfflineLibrary(this)
         speech = TextToSpeech(this) { status -> if (status == TextToSpeech.SUCCESS) speech?.language = Locale.ENGLISH }
@@ -134,6 +149,7 @@ class MainActivity : Activity() {
         if (token.isEmpty()) showLogin() else showHome()
         if (token.isNotBlank()) ensureNotifications()
         openNotificationDestination(intent)
+        checkForRequiredUpdate()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -164,6 +180,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        checkForRequiredUpdate()
         chatForeground = true
         chatMedia.resume()
         sessionHandler.removeCallbacks(sessionHeartbeat)
@@ -171,6 +188,151 @@ class MainActivity : Activity() {
         syncOnOpen()
         if (token.isNotBlank()) ensureNotifications()
         if (currentRoute?.key == "premium" && !offlineSession) showPremium()
+    }
+
+
+    private fun checkForRequiredUpdate() {
+        if (!::updateGate.isInitialized || updateCheckInFlight) return
+        updateCheckInFlight = true
+        showUpdateChecking()
+        thread(name = "arounus-update-check") {
+            var published: JSONObject? = null
+            try {
+                val url = URL("$base/static/downloads/android-latest.json?check=${System.currentTimeMillis()}")
+                val connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0")
+                    setRequestProperty("Pragma", "no-cache")
+                }
+                try {
+                    if (connection.responseCode == HttpURLConnection.HTTP_OK) {
+                        published = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            } catch (_: Exception) {
+                // Keep a previously known required update locked; otherwise let learners continue if the site is unreachable.
+            }
+            runOnUiThread {
+                updateCheckInFlight = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val localVersion = BuildConfig.VERSION_CODE.toLong()
+                val latest = published
+                if (latest != null) {
+                    val remoteVersion = latest.optLong("versionCode", 0L)
+                    if (remoteVersion > localVersion && latest.optBoolean("required", true)) {
+                        updateRequiredVersion = remoteVersion
+                        updateRequiredName = latest.optString("versionName", "").ifBlank { "version $remoteVersion" }
+                        updateDownloadUrl = trustedUpdateDownloadUrl(latest.optString("downloadUrl", ""))
+                        getSharedPreferences("student_app_updates", MODE_PRIVATE).edit()
+                            .putLong("required_version_code", updateRequiredVersion)
+                            .putString("required_version_name", updateRequiredName)
+                            .putString("download_url", updateDownloadUrl)
+                            .apply()
+                    } else if (localVersion >= updateRequiredVersion) {
+                        getSharedPreferences("student_app_updates", MODE_PRIVATE).edit().clear().apply()
+                        updateRequiredVersion = 0L
+                        updateRequiredName = ""
+                        updateDownloadUrl = "$base/students/android/download"
+                    }
+                }
+                if (updateRequiredVersion > localVersion) {
+                    showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
+                } else {
+                    updateGate.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    private fun trustedUpdateDownloadUrl(candidate: String): String {
+        return try {
+            val uri = Uri.parse(candidate)
+            if (uri.scheme.equals("https", ignoreCase = true) && uri.host?.equals("arounus.com", ignoreCase = true) == true) {
+                uri.toString()
+            } else {
+                "$base/students/android/download"
+            }
+        } catch (_: Exception) {
+            "$base/students/android/download"
+        }
+    }
+
+    private fun showUpdateChecking() {
+        if (updateRequiredVersion > BuildConfig.VERSION_CODE.toLong()) {
+            showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
+            return
+        }
+        updateGate.removeAllViews()
+        updateGate.visibility = View.VISIBLE
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(26), dp(28), dp(26), dp(28))
+            background = shape(panel, 24, stroke)
+        }
+        card.addView(ProgressBar(this), LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(18)
+        })
+        card.addView(text("Checking for updates", 23f, ink, true).apply { gravity = Gravity.CENTER }, margin(0, 8))
+        card.addView(text("Connecting to Arounus", 15f, muted).apply { gravity = Gravity.CENTER }, margin())
+        updateGate.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
+            leftMargin = dp(22)
+            rightMargin = dp(22)
+        })
+    }
+
+    private fun showRequiredUpdate(versionName: String, downloadUrl: String) {
+        updateGate.removeAllViews()
+        updateGate.visibility = View.VISIBLE
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(26), dp(30), dp(26), dp(26))
+            background = shape(panel, 24, stroke)
+        }
+        card.addView(text("✦", 42f, cyan, true).apply { gravity = Gravity.CENTER }, margin(0, 8))
+        card.addView(text("Update Arounus Student", 24f, ink, true).apply {
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+        }, margin(0, 10))
+        card.addView(text("Version $versionName is ready. Install it to keep using Arounus Student.", 15f, muted).apply {
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+        }, margin(0, 22))
+        val downloadButton = text("Download update", 16f, baseBlue, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(15), dp(18), dp(15))
+            background = shape(cyan, 16)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Download and install the required Arounus Student update"
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trustedUpdateDownloadUrl(downloadUrl))))
+                } catch (_: Exception) {
+                    message("Could not open the Arounus download page.")
+                }
+            }
+        }
+        card.addView(downloadButton, margin(0, 14))
+        val retryButton = text("Check again", 15f, cyan, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { checkForRequiredUpdate() }
+        }
+        card.addView(retryButton, margin())
+        updateGate.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
+            leftMargin = dp(22)
+            rightMargin = dp(22)
+        })
     }
 
     override fun onPause() {
@@ -252,6 +414,13 @@ class MainActivity : Activity() {
         frame.addView(root, FrameLayout.LayoutParams(-1, -1))
         drawerLayer = FrameLayout(this).apply { visibility = View.GONE }
         frame.addView(drawerLayer, FrameLayout.LayoutParams(-1, -1))
+        updateGate = FrameLayout(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.argb(248, 7, 15, 25))
+            isClickable = true
+            isFocusable = true
+        }
+        frame.addView(updateGate, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
         applyLearnerInsets(window, frame)
     }
