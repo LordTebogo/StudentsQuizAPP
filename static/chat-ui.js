@@ -664,7 +664,7 @@
       const all = [...threads.values()].sort((a,b) =>
         String(b.latest?.created_at || '').localeCompare(String(a.latest?.created_at || '')) || a.name.localeCompare(b.name));
       const matches = all.filter(t => (!unreadOnly || t.unread) &&
-        (t.name + ' ' + t.messages.map(m => m.content).join(' ')).toLocaleLowerCase().includes(filter));
+        (t.name + ' ' + (t.module_codes || []).join(' ') + ' ' + t.messages.map(m => m.content).join(' ')).toLocaleLowerCase().includes(filter));
       if (matches.length) {
         list.innerHTML = matches.map(t => `
           <button type="button" class="chat-contact ${t.key === selected ? 'is-selected' : ''}"
@@ -770,7 +770,7 @@
         <header class="chat-header">
           <button class="chat-back" type="button" aria-label="Back to conversations">${icon('back')}</button>
           ${avatar(t.name, t.image)}
-          <div><h3 tabindex="-1">${esc(t.name)}</h3><p>${esc(t.review ? 'Conversation review' : roleName(t.type))}</p></div>
+          <div><h3 tabindex="-1">${esc(t.name)}</h3><p>${esc(t.review ? 'Conversation review' : [roleName(t.type), ...(t.module_codes || [])].join(' · '))}</p></div>
           ${t.review ? '' : `<span class="chat-private" aria-label="Private conversation">${icon('lock')}<span>Private</span></span>`}
         </header>
         <div class="chat-log" role="log" aria-label="Conversation with ${esc(t.name)}" tabindex="0">${renderTimeline(t)}</div>
@@ -838,7 +838,7 @@
     }));
     host.querySelector('.chat-refresh').addEventListener('click',refresh);
     timer=setInterval(()=>{if(!host.isConnected){api.destroy();return}if(!document.hidden&&!host.closest('[hidden],.hidden')&&(!host.closest('dialog')||host.closest('dialog').open)&&host.getClientRects().length)refresh()},20000);
-    const api={refresh,open:(type,id,name,image)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image});build()}open(key,true)},destroy:()=>{dead=true;clearInterval(timer);clearTimeout(expiryTimer);media?.destroy();drafts.clear()},get count(){return rows.length}};
+    const api={refresh,open:(type,id,name,image,module_codes)=>{const key=`${type}:${id}`;if(!threads.has(key)){contacts.push({type,id,name,image,module_codes:module_codes||[]});build()}open(key,true)},destroy:()=>{dead=true;clearInterval(timer);clearTimeout(expiryTimer);media?.destroy();drafts.clear()},get count(){return rows.length}};
     host._arounusChat=api;api.ready=refresh();return api;
   }
   window.ArounusChat={mount,avatar,mediaApi};
@@ -846,6 +846,7 @@
 
 window.ArounusChat.installWorkspace = role => {
   const token=sessionStorage.getItem(role+'Token');
+  const roleName=type=>({student:'Learner',lecturer:'Tutor',landlord:'Market contact',admin:'Administrator'}[type]||'Private conversation');
   const request=async(path,options={})=>{
     if(role==='admin')return api(path,options);
     const response=await fetch(path,{...options,cache:'no-store',headers:{...options.headers,[role==='student'?'X-Student-Token':'X-Lecturer-Token']:token}});
@@ -869,10 +870,10 @@ window.ArounusChat.installWorkspace = role => {
       load:async showPreview=>{
         if(showPreview.initial)showPreview({rows:await request('/'+role+'/messages?summary=true')});
         const rows=await request('/'+role+'/messages');
-        if(role!=='admin')people=await request(role==='student'?'/student/message-lecturers':'/lecturer/message-students').catch(()=>[]);
-        const contacts=people.map(p=>({type:role==='student'?'lecturer':'student',id:p.id,name:p.full_name,image:p.profile_image_url}));
+        people=await request(role==='admin'?'/admin/chat-people':'/'+role+'/message-people').catch(()=>[]);
+        const contacts=people.map(p=>({type:p.type,id:p.id,name:p.full_name,image:p.profile_image_url,module_codes:p.module_codes||[]}));
         if(role==='student')contacts.unshift({type:'admin',id:0,name:'Arounus Admin'});
-        if(role==='lecturer')fillModules();
+        if(role==='lecturer')fillModules().catch(()=>{});
         return {rows,contacts};
       },
       canReply:t=>role==='admin'||['student','lecturer','landlord','admin'].includes(t.type),
@@ -888,12 +889,13 @@ window.ArounusChat.installWorkspace = role => {
     const path=tail=>'/'+role+'/'+tail;
     const searchPeople=q=>request(role==='admin'?'/admin/chat-people?q='+encodeURIComponent(q):path('message-people?q='+encodeURIComponent(q)));
     const searchForm=toolsPanel.querySelector('.chat-person-search'), peopleResults=toolsPanel.querySelector('.chat-person-results');
+    searchForm.elements.query.placeholder='Search a name or module code';
     searchForm.addEventListener('submit',async e=>{
       e.preventDefault();peopleResults.textContent='Searching…';
       try{
         const people=await searchPeople(searchForm.elements.query.value.trim());
         peopleResults.replaceChildren();
-        for(const person of people){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=person.full_name+' · '+roleName(person.type);btn.onclick=()=>chat.open(person.type,person.id,person.full_name,person.profile_image_url);peopleResults.append(btn)}
+        for(const person of people){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=person.full_name+' · '+roleName(person.type);btn.onclick=()=>chat.open(person.type,person.id,person.full_name,person.profile_image_url,person.module_codes||[]);peopleResults.append(btn)}
         if(!people.length)peopleResults.textContent='No active accounts matched.';
       }catch(error){peopleResults.textContent=error.message}
     });
@@ -905,16 +907,32 @@ window.ArounusChat.installWorkspace = role => {
         if(!data.items?.length)groupList.textContent='No groups yet.';
       }catch(error){groupList.textContent=error.message}
     }
-    async function chooseMember(title){
-      const q=prompt(title+' — search at least two letters of a name');if(!q||q.trim().length<2)return null;
-      const found=await searchPeople(q.trim());if(!found.length){alert('No matching registered accounts.');return null}
-      const selected=Number(prompt(found.map((p,i)=>(i+1)+'. '+p.full_name+' · '+roleName(p.type)).join('\n')+'\nEnter a number:'))-1;
-      const person=found[selected];return person?{member_type:person.type,member_id:person.id}:null;
+    function chooseMembers(title,moduleCode='',existing=[]){
+      return new Promise(resolve=>{
+        const dialog=document.createElement('dialog'),picked=new Map(),existingKeys=new Set(existing.map(p=>p.type+':'+p.id));
+        dialog.className='card';dialog.style.cssText='width:min(520px,calc(100% - 28px));max-height:80vh;overflow:auto;padding:20px';
+        dialog.innerHTML='<h3>'+esc(title)+'</h3><p>Search names or registered module codes. Select as many people as you need.</p><input type="search" placeholder="Name or module code" aria-label="Find group members"><div data-matches style="max-height:40vh;overflow:auto;margin:12px 0"></div><p data-selected role="status"></p><button type="button" class="btn" data-confirm>Confirm members</button> <button type="button" class="btn secondary" data-cancel>Cancel</button>';
+        document.body.append(dialog);const input=dialog.querySelector('input'),matches=dialog.querySelector('[data-matches]'),selected=dialog.querySelector('[data-selected]');
+        input.value=moduleCode;let timer,serial=0,confirmed=false;
+        function count(){selected.textContent=picked.size+' selected'}
+        async function load(){const revision=++serial;matches.textContent='Finding people…';try{
+          const rows=await searchPeople(input.value.trim());if(revision!==serial||!dialog.isConnected)return;
+          matches.replaceChildren();for(const person of rows){if(moduleCode&&!(person.module_codes||[]).some(code=>String(code).toUpperCase()===moduleCode.toUpperCase()))continue;
+            const key=person.type+':'+person.id,already=existingKeys.has(key),label=document.createElement('label'),box=document.createElement('input');
+            label.style.cssText='display:flex;align-items:center;gap:10px;padding:10px;border-bottom:1px solid var(--line,#ddd)';box.type='checkbox';box.style.width='auto';box.disabled=already;box.checked=already||picked.has(key);box.onchange=()=>{if(box.checked)picked.set(key,{member_type:person.type,member_id:person.id});else picked.delete(key);count()};
+            label.append(box,document.createTextNode(person.full_name+' · '+roleName(person.type)+(already?' · Already in group':'')));matches.append(label);
+          }if(!matches.children.length)matches.textContent='No registered people matched this search.';
+        }catch(error){if(revision===serial)matches.textContent=error.message}}
+        input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(load,250)});
+        dialog.querySelector('[data-confirm]').onclick=()=>{confirmed=true;dialog.close()};dialog.querySelector('[data-cancel]').onclick=()=>dialog.close();
+        dialog.addEventListener('close',()=>{clearTimeout(timer);serial++;dialog.remove();resolve(confirmed?[...picked.values()]:null)},{once:true});
+        count();dialog.showModal();load();
+      });
     }
     toolsPanel.querySelector('[data-create-group]').onclick=async()=>{
       const name=prompt('Group name');if(!name?.trim())return;
-      try{const members=[];const member=await chooseMember('Invite a member');if(member)members.push(member);
-        const group=await post(path('chat-groups'),{name:name.trim(),members});await loadGroups();await openGroup(group.id);
+      try{const module=prompt('Module code (optional; leave blank for a general group)');if(module===null)return;const module_code=module.trim().toUpperCase();const members=await chooseMembers('Invite members',module_code);if(members===null)return;
+        const group=await post(path('chat-groups'),{name:name.trim(),module_code,members});await loadGroups();await openGroup(group.id);
       }catch(error){alert(error.message)}
     };
     async function openGroup(id){
@@ -929,12 +947,13 @@ window.ArounusChat.installWorkspace = role => {
           const controls=document.createElement('div');controls.className='chat-workspace-tools';
           for(const [label,action] of [
             ['Rename',async()=>{const name=prompt('Group name',group.name);if(name?.trim())await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim()})})}],
-            ['Add member',async()=>{const member=await chooseMember('Add member');if(member)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({add_members:[member]})})}],
+            ['Add members',async()=>{const members=await chooseMembers('Add members',group.module_code||'',detail.members||[]);if(members?.length)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({add_members:members})})}],
             ['Remove member',async()=>{const people=detail.members.filter(m=>!m.is_admin&&m.type!=='admin');if(!people.length)return;const index=Number(prompt(people.map((p,i)=>(i+1)+'. '+p.name).join('\n')+'\nEnter a number:'))-1;const member=people[index];if(member)await request(path('chat-groups/'+id),{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({remove_members:[{member_type:member.type,member_id:member.id}]})})}],
             ['Delete group',async()=>{if(confirm('Delete this group and all its messages?')){await request(path('chat-groups/'+id),{method:'DELETE'});groupThread.replaceChildren();return false}}]
           ]){const btn=document.createElement('button');btn.type='button';btn.className='btn secondary';btn.textContent=label;btn.onclick=async()=>{try{const result=await action();await loadGroups();if(result!==false)await openGroup(id)}catch(error){alert(error.message)}};controls.append(btn)}
           groupThread.append(controls);
         }
+        if(group.is_member){const leave=document.createElement('button');leave.type='button';leave.className='btn secondary';leave.textContent='Leave group';leave.onclick=async()=>{if(!confirm('Leave '+group.name+'? Another member will become admin if needed.'))return;try{await post(path('chat-groups/'+id+'/leave'),{});groupThread.replaceChildren();await loadGroups()}catch(error){alert(error.message)}};groupThread.append(leave)}
       }catch(error){groupThread.textContent=error.message}
     }
     toolsPanel.querySelectorAll('details')[1].addEventListener('toggle',e=>{if(e.target.open)loadGroups()});
@@ -956,7 +975,7 @@ window.ArounusChat.installWorkspace = role => {
     assistant.querySelectorAll('[data-quick]').forEach(b=>b.onclick=()=>{form.elements.question.value=b.dataset.quick;ask(b.dataset.quick)});
 
     if(role==='admin')window.openAdminChat=async(type,id,name)=>{window.showAdminArea?.('people',false);card.hidden=false;await chat.refresh();chat.open(type,id,name);card.scrollIntoView({behavior:'smooth',block:'start'})};
-    function fillModules(){const select=card.querySelector('[name=module_code]');if(!select)return;const old=select.value;select.innerHTML=[...new Set(people.flatMap(p=>p.module_codes||[]))].sort().map(c=>'<option value="'+esc(c)+'">'+esc(window.moduleLabel?.(c)||c)+'</option>').join('');if([...select.options].some(o=>o.value===old))select.value=old}
+    async function fillModules(){const select=card.querySelector('.chat-broadcast [name=module_code]');if(!select)return;const old=select.value,modules=await request('/lecturer/module-assistant/modules');select.replaceChildren();for(const module of modules){const option=document.createElement('option');option.value=module.module_code;option.textContent=window.moduleLabel?.(module.module_code)||module.module_name||module.module_code;select.append(option)}if([...select.options].some(o=>o.value===old))select.value=old}
     if(role!=='student'){
       const panel=document.createElement('details');panel.className='chat-broadcast';panel.innerHTML='<summary>'+ (role==='admin'?'Send an announcement to all learners':'Send a module announcement')+'</summary><p class="muted">Each learner receives a private copy.</p><form>'+(role==='lecturer'?'<label>Module<select name="module_code" required></select></label>':'')+'<label>Announcement<textarea name="content" maxlength="2000" required></textarea></label><button class="btn" type="submit">Send announcement</button><p role="status"></p></form>';card.appendChild(panel);
       panel.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),status=form.querySelector('[role=status]'),content=form.elements.content.value.trim();if(!content||button.disabled)return;if(role==='admin'&&!confirm('Send this announcement to every active learner?'))return;button.disabled=true;status.textContent='Sending…';try{const result=await post('/'+role+'/messages/broadcast',{content,...(role==='admin'?{module_codes:[]}:{module_code:form.elements.module_code.value})});form.elements.content.value='';status.textContent='Sent to '+result.recipient_count+' learners.';await chat.refresh()}catch(error){status.textContent=error.message}finally{button.disabled=false}});

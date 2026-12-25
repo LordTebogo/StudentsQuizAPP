@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
@@ -41,9 +42,11 @@ import java.util.Locale
 
 class ClassroomActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val background = Color.rgb(8, 14, 31)
-    private val ink = Color.rgb(237, 244, 255)
-    private val accent = Color.rgb(93, 239, 225)
+    private val background = Color.WHITE
+    private val ink = Color.rgb(22, 34, 57)
+    private val accent = Color.rgb(8, 124, 113)
+    private val panel = Color.WHITE
+    private val outline = Color.rgb(224, 232, 241)
     private lateinit var root: LinearLayout
     private lateinit var notice: TextView
     private lateinit var code: EditText
@@ -85,21 +88,37 @@ class ClassroomActivity : Activity() {
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun label(value: String, size: Float = 16f): TextView = TextView(this).apply {
-        text = value; textSize = size; setTextColor(ink); setPadding(dp(4), dp(8), dp(4), dp(8))
+        text = value; textSize = size; setTextColor(if (size >= 23f) accent else ink)
+        if (size >= 23f) setTypeface(null, android.graphics.Typeface.BOLD)
+        setPadding(dp(4), dp(8), dp(4), dp(8))
     }
     private fun button(value: String, onClick: () -> Unit) = Button(this).apply {
-        text = value; setOnClickListener { onClick() }
+        text = value; textSize = 14f; isAllCaps = false; setTypeface(null, android.graphics.Typeface.BOLD)
+        setTextColor(if (value.contains("Leave", true)) Color.WHITE else Color.rgb(8, 28, 38))
+        minHeight = dp(50); backgroundTintList = null; stateListAnimator = null
+        background = if (value.contains("Leave", true)) GradientDrawable().apply {
+            setColor(Color.rgb(196, 69, 99)); cornerRadius = dp(16).toFloat()
+        } else GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, Color.rgb(143, 248, 193))).apply {
+            cornerRadius = dp(16).toFloat()
+        }
+        setOnClickListener { onClick() }
     }
     private fun row(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private fun field(hint: String) = EditText(this).apply {
-        this.hint = hint; setSingleLine(true); setTextColor(ink); setHintTextColor(Color.LTGRAY)
+        this.hint = hint; setSingleLine(true); minHeight = dp(54); setPadding(dp(16), dp(12), dp(16), dp(12))
+        setTextColor(ink); setHintTextColor(Color.rgb(169, 181, 205))
+        background = GradientDrawable().apply { setColor(panel); cornerRadius = dp(17).toFloat(); setStroke(dp(1), outline) }
     }
     private fun status(value: String) { notice.text = value }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = background; window.navigationBarColor = background
-        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(this@ClassroomActivity.background); setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(14), dp(18), dp(18))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.WHITE, Color.rgb(247, 249, 253), Color.WHITE))
+        }
         setContentView(root)
         applyLearnerInsets(window, root)
         showJoin()

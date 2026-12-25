@@ -8,6 +8,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -48,17 +50,37 @@ class MediaToolActivity : Activity() {
     private var transformer: Transformer? = null
     private var output: File? = null
     private var busy = false
-    private val dark = Color.rgb(8, 14, 31)
-    private val ink = Color.rgb(237, 244, 255)
+    private val dark = Color.WHITE
+    private val ink = Color.rgb(22, 34, 57)
+    private val accent = Color.rgb(8, 124, 113)
+    private val panel = Color.WHITE
+    private val outline = Color.rgb(224, 232, 241)
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-    private fun text(value: String, size: Float = 16f) = TextView(this).apply { text = value; textSize = size; setTextColor(ink); setPadding(0, dp(8), 0, dp(8)) }
-    private fun button(value: String, action: () -> Unit) = Button(this).apply { text = value; setOnClickListener { action() } }
+    private fun text(value: String, size: Float = 16f) = TextView(this).apply {
+        text = value; textSize = size; setTextColor(if (size >= 26f) accent else ink)
+        if (size >= 26f) setTypeface(null, Typeface.BOLD)
+        setPadding(0, dp(8), 0, dp(8))
+    }
+    private fun button(value: String, action: () -> Unit) = Button(this).apply {
+        text = value; textSize = 14f; isAllCaps = false; setTypeface(null, Typeface.BOLD)
+        setTextColor(if (value.contains("Back", true)) ink else Color.rgb(8, 28, 38))
+        minHeight = dp(50); backgroundTintList = null; stateListAnimator = null
+        background = if (value.contains("Back", true)) GradientDrawable().apply {
+            setColor(panel); cornerRadius = dp(16).toFloat(); setStroke(dp(1), outline)
+        } else GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, Color.rgb(143, 248, 193))).apply {
+            cornerRadius = dp(16).toFloat()
+        }
+        setOnClickListener { action() }
+    }
     private fun selector(options: List<String>) = Spinner(this).apply {
         adapter = ArrayAdapter(this@MediaToolActivity, android.R.layout.simple_spinner_dropdown_item, options)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18)); setBackgroundColor(dark); gravity = Gravity.TOP }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18)); gravity = Gravity.TOP
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.WHITE, Color.rgb(247, 249, 253), Color.WHITE))
+        }
         setContentView(root)
         root.addView(button("← Back") { finish() })
         root.addView(text("Compress media", 28f))

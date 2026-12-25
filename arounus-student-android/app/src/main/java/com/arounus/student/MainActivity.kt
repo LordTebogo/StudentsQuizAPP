@@ -10,6 +10,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.graphics.Color
 import android.graphics.BitmapFactory
@@ -41,6 +44,11 @@ import com.google.firebase.messaging.FirebaseMessaging
 
 class MainActivity : Activity() {
     private val base = "https://arounus.com"
+    private lateinit var updateGate: FrameLayout
+    private var updateCheckInFlight = false
+    private var updateRequiredVersion = 0L
+    private var updateRequiredName = ""
+    private var updateDownloadUrl = "$base/students/android/download"
     private lateinit var body: LinearLayout
     private lateinit var status: TextView
     private lateinit var topBar: LinearLayout
@@ -56,7 +64,12 @@ class MainActivity : Activity() {
     private val profileClient by lazy { okhttp3.OkHttpClient.Builder().followRedirects(false).build() }
     private var profilePhotoPicker: ((Uri) -> Unit)? = null
     private val navTabs = mutableMapOf<String, LinearLayout>()
+    private val navBadges = mutableMapOf<String, TextView>()
     private var unreadNav = 0
+    private var moduleUpdateCount = 0
+    private var lessonUpdateCount = 0
+    private val updateBadgeLock = Any()
+    private val updateBadgePrefs by lazy { getSharedPreferences("student_content_updates", MODE_PRIVATE) }
     private val chatDrafts = mutableMapOf<String, Pair<String, Boolean>>()
     private lateinit var pageTitle: TextView
     private lateinit var menuIcon: TextView
@@ -72,17 +85,39 @@ class MainActivity : Activity() {
     private var accountType = "student"
     private fun chatRolePath() = if (accountType == "lecturer") "lecturer" else "student"
     private fun chatTokenHeader() = if (accountType == "lecturer") "X-Lecturer-Token" else "X-Student-Token"
-    private var token: String = ""
-    private var offlineSession = false
+    @Volatile private var token: String = ""
+    @Volatile private var offlineSession = false
     private lateinit var offlineLibrary: OfflineLibrary
     private var activeModule = ""
+    private var activeSearchQuery = ""
     private val refreshLock = Any()
     private val syncingPending = AtomicBoolean(false)
     private val syncingModule = AtomicBoolean(false)
+    private val resumingOnlineSession = AtomicBoolean(false)
+    private var networkCallbackRegistered = false
     private val sessionHandler = Handler(Looper.getMainLooper())
+    private val releaseHeartbeat = object : Runnable {
+        override fun run() {
+            if (chatForeground) {
+                checkForRequiredUpdate(showLoading = false)
+                sessionHandler.postDelayed(this, 5 * 60 * 1000L)
+            }
+        }
+    }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                sessionHandler.post {
+                    if (chatForeground) checkForRequiredUpdate(showLoading = false)
+                    syncWhenOnline()
+                }
+            }
+        }
+    }
     private val sessionHeartbeat = object : Runnable {
         override fun run() {
-            if (token.isNotBlank() && !offlineSession) thread { refreshSessionIfNeeded() }
+            syncWhenOnline()
             sessionHandler.postDelayed(this, 30 * 60 * 1000L)
         }
     }
@@ -95,24 +130,50 @@ class MainActivity : Activity() {
     private var funIndex = 0
     private var funFeedback: LinearLayout? = null
     private val draftExecutor = Executors.newSingleThreadExecutor()
-    private val ink = Color.rgb(247, 246, 255)
-    private val muted = Color.rgb(173, 180, 205)
-    private val baseBlue = Color.rgb(10, 14, 29)
-    private val panel = Color.rgb(23, 29, 50)
-    private val stroke = Color.rgb(48, 57, 86)
-    private val cyan = Color.rgb(82, 239, 205)
-    private val violet = Color.rgb(176, 142, 255)
-    private val coral = Color.rgb(255, 126, 150)
-    private val lime = Color.rgb(220, 246, 122)
+    private val ink = Color.rgb(22, 34, 57)
+    private val muted = Color.rgb(100, 116, 139)
+    private val baseBlue = Color.WHITE
+    private val panel = Color.WHITE
+    private val stroke = Color.rgb(224, 232, 241)
+    private val cyan = Color.rgb(8, 124, 113)
+    private val violet = Color.rgb(106, 76, 181)
+    private val coral = Color.rgb(195, 54, 88)
+    private val lime = Color.rgb(101, 128, 18)
+    private val badgeModule = Color.rgb(111, 76, 190)
+    private val badgeLesson = Color.rgb(13, 133, 119)
+    private val badgeMessage = Color.rgb(204, 57, 91)
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     private fun shape(color: Int, radius: Int = 18, outline: Int? = null): GradientDrawable = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat(); if (outline != null) setStroke(dp(1), outline)
     }
-    private fun gradient(): GradientDrawable = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(69, 50, 147), Color.rgb(26, 112, 126), Color.rgb(17, 36, 58))).apply { cornerRadius = dp(25).toFloat() }
+    private fun gradient(): GradientDrawable = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(104, 73, 183), Color.rgb(26, 140, 133), Color.rgb(26, 97, 119))).apply { cornerRadius = dp(27).toFloat() }
     private fun text(value: String, size: Float, color: Int = ink, bold: Boolean = false): TextView = TextView(this).apply {
         this.text = value; textSize = size; setTextColor(color); if (bold) setTypeface(null, Typeface.BOLD)
     }
     private fun margin(top: Int = 0, bottom: Int = 0): LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
+    private fun accentFor(title: String): Int = when {
+        title.contains("quiz", true) || title.contains("result", true) -> violet
+        title.contains("lesson", true) || title.contains("module", true) -> cyan
+        title.contains("chat", true) || title.contains("message", true) || title.contains("group", true) -> coral
+        title.contains("live", true) || title.contains("classroom", true) -> lime
+        title.contains("market", true) || title.contains("compress", true) || title.contains("premium", true) -> Color.rgb(255, 196, 111)
+        else -> cyan
+    }
+    private fun iconFor(symbol: String, title: String): String {
+        if (symbol in setOf("HD", "\u2726", "\u2728", "\u25b6", "\u2727")) return symbol
+        return when {
+            title.contains("quiz", true) || title.contains("result", true) -> "\u2726"
+            title.contains("lesson", true) || title.contains("video", true) -> "\u25b6"
+            title.contains("module", true) -> "\u25a6"
+            title.contains("chat", true) || title.contains("message", true) -> "\u2709"
+            title.contains("group", true) -> "\u25cf"
+            title.contains("live", true) || title.contains("classroom", true) -> "\u25c9"
+            title.contains("market", true) -> "\u2302"
+            title.contains("profile", true) || title.contains("account", true) -> "\u263a"
+            title.contains("search", true) -> "\u2315"
+            else -> "\u2727"
+        }
+    }
     private fun card(container: LinearLayout = body): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18)); background = shape(panel, 22, stroke); elevation = dp(2).toFloat()
         container.addView(this, margin(12, 0))
@@ -123,8 +184,24 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("student", MODE_PRIVATE)
         accountType = prefs.getString("account_type", "student") ?: "student"
         token = prefs.getString(if (accountType == "lecturer") "lecturer_token" else "token", "") ?: ""
+        val updatePrefs = getSharedPreferences("student_app_updates", MODE_PRIVATE)
+        updateRequiredVersion = updatePrefs.getLong("required_version_code", 0L)
+        updateRequiredName = updatePrefs.getString("required_version_name", "") ?: ""
+        updateDownloadUrl = updatePrefs.getString("download_url", updateDownloadUrl) ?: updateDownloadUrl
+        if (updateRequiredVersion > 0L && installedVersionCode() >= updateRequiredVersion) {
+            updatePrefs.edit().clear().apply()
+            updateRequiredVersion = 0L
+            updateRequiredName = ""
+            updateDownloadUrl = "$base/students/android/download"
+        }
         activeModule = getSharedPreferences("student", MODE_PRIVATE).getString("active_module", "") ?: ""
+        if (accountType == "student") {
+            moduleUpdateCount = updateBadgePrefs.getInt(badgeCountKey("modules"), 0)
+            lessonUpdateCount = updateBadgePrefs.getInt(badgeCountKey("lessons"), 0)
+            unreadNav = updateBadgePrefs.getInt(badgeCountKey("messages"), 0)
+        }
         offlineLibrary = OfflineLibrary(this)
+        registerNetworkObserver()
         speech = TextToSpeech(this) { status -> if (status == TextToSpeech.SUCCESS) speech?.language = Locale.ENGLISH }
         showShell()
         if (Build.VERSION.SDK_INT >= 33) {
@@ -134,6 +211,7 @@ class MainActivity : Activity() {
         if (token.isEmpty()) showLogin() else showHome()
         if (token.isNotBlank()) ensureNotifications()
         openNotificationDestination(intent)
+        checkForRequiredUpdate(showLoading = true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -155,6 +233,11 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         sessionHandler.removeCallbacks(sessionHeartbeat)
+        sessionHandler.removeCallbacks(releaseHeartbeat)
+        if (networkCallbackRegistered) {
+            runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
+        }
         if (Build.VERSION.SDK_INT >= 33) backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         speech?.stop(); speech?.shutdown(); draftExecutor.shutdown(); super.onDestroy()
     }
@@ -164,17 +247,21 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        checkForRequiredUpdate(showLoading = false)
         chatForeground = true
+        sessionHandler.removeCallbacks(releaseHeartbeat)
+        sessionHandler.postDelayed(releaseHeartbeat, 5 * 60 * 1000L)
         chatMedia.resume()
         sessionHandler.removeCallbacks(sessionHeartbeat)
-        sessionHandler.post(sessionHeartbeat)
-        syncOnOpen()
+        sessionHandler.postDelayed(sessionHeartbeat, 30 * 60 * 1000L)
+        syncWhenOnline()
         if (token.isNotBlank()) ensureNotifications()
         if (currentRoute?.key == "premium" && !offlineSession) showPremium()
     }
 
     override fun onPause() {
         chatForeground = false
+        sessionHandler.removeCallbacks(releaseHeartbeat)
         activeLessonPlayer?.pause()
         saveWrittenDraft?.invoke()
         chatMedia.pause()
@@ -192,6 +279,10 @@ class MainActivity : Activity() {
     }
 
     private fun handleBack() {
+        if (::updateGate.isInitialized && updateGate.visibility == View.VISIBLE) {
+            if (updateRequiredVersion > installedVersionCode()) finish()
+            return
+        }
         if (drawerLayer.visibility == View.VISIBLE) { closeDrawer(); return }
         if (similarQuestionOpen && currentRoute?.key?.startsWith("quiz:") == true) {
             similarQuestionOpen = false; renderFunQuestion(funIndex); return
@@ -209,33 +300,67 @@ class MainActivity : Activity() {
     }
 
     private fun showShell() {
-        window.statusBarColor = baseBlue; window.navigationBarColor = baseBlue
-        val frame = FrameLayout(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(baseBlue, Color.rgb(18, 18, 43), baseBlue)) }
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(8)) }
-        menuIcon = text("☰", 26f, cyan).apply { gravity = Gravity.CENTER; contentDescription = "Open account menu"; setOnClickListener { openDrawer() } }
-        topBar.addView(menuIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
-        pageTitle = text("", 23f, ink, true)
-        topBar.addView(pageTitle, LinearLayout.LayoutParams(0, -2, 1f))
-        searchIcon = text("⌕", 32f, cyan).apply { gravity = Gravity.CENTER; contentDescription = "Search modules and topics"; setOnClickListener { showSearch() } }
-        topBar.addView(searchIcon, LinearLayout.LayoutParams(dp(48), dp(48)))
-        root.addView(topBar)
-        pageScroll = ScrollView(this).apply { isFillViewport = true; isVerticalScrollBarEnabled = false }
-        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(6), dp(18), dp(32)) }
-        pageScroll.addView(body); root.addView(pageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        status = text("", 13f, cyan).apply { setPadding(dp(22), 0, dp(22), dp(4)) }
-        root.addView(status)
-        bottomBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(9), dp(8), dp(9), dp(10)); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(25, 32, 55), Color.rgb(31, 30, 59))).apply { cornerRadius = dp(25).toFloat(); setStroke(dp(1), stroke) }; elevation = dp(10).toFloat() }
-        chatComposer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setPadding(dp(12), dp(8), dp(12), dp(10)); background = shape(panel, 18, stroke) }
-        root.addView(chatComposer)
+        window.statusBarColor = Color.WHITE; window.navigationBarColor = Color.WHITE
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val frame = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.WHITE) }
+        val contentWidth = minOf(dp(760), resources.displayMetrics.widthPixels - dp(28)).coerceAtLeast(dp(300))
+        val topWrap = FrameLayout(this)
+        topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), dp(8), dp(4), dp(6)); setBackgroundColor(Color.WHITE) }
+        menuIcon = text("\u2630", 23f, ink).apply {
+            gravity = Gravity.CENTER; contentDescription = "Open account menu"; background = shape(Color.rgb(247, 249, 252), 16, stroke)
+            setOnClickListener { openDrawer() }
+        }
+        topBar.addView(menuIcon, LinearLayout.LayoutParams(dp(46), dp(46)))
+        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+        pageTitle = text("", 21f, ink, true)
+        brand.addView(pageTitle)
+        brand.addView(text("LEARN  \u00b7  CONNECT  \u00b7  GROW", 9f, cyan, true))
+        topBar.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        searchIcon = text("\u2315", 29f, cyan).apply {
+            gravity = Gravity.CENTER; contentDescription = "Search modules and topics"; background = shape(Color.rgb(247, 249, 252), 16, stroke)
+            setOnClickListener { showSearch() }
+        }
+        topBar.addView(searchIcon, LinearLayout.LayoutParams(dp(46), dp(46)))
+        topWrap.addView(topBar, FrameLayout.LayoutParams(contentWidth, -2, Gravity.CENTER))
+        root.addView(topWrap)
 
-        val destinations = listOf("Overview" to "⌂", "Modules" to "▤", "Lessons" to "▶", "Messages" to "✉")
+        pageScroll = ScrollView(this).apply { isFillViewport = true; isVerticalScrollBarEnabled = false; setBackgroundColor(Color.WHITE) }
+        val bodyFrame = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(6), dp(4), dp(32)); setBackgroundColor(Color.WHITE) }
+        bodyFrame.addView(body, FrameLayout.LayoutParams(contentWidth, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        pageScroll.addView(bodyFrame, FrameLayout.LayoutParams(-1, -2))
+        root.addView(pageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val statusWrap = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        status = text("", 13f, cyan).apply { setPadding(dp(4), 0, dp(4), dp(4)) }
+        statusWrap.addView(status, FrameLayout.LayoutParams(contentWidth, -2, Gravity.CENTER))
+        root.addView(statusWrap)
+        bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(dp(7), dp(7), dp(7), dp(8))
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.WHITE, Color.rgb(246, 249, 253))).apply { cornerRadius = dp(25).toFloat(); setStroke(dp(1), stroke) }
+            elevation = dp(5).toFloat()
+        }
+        val bottomWrap = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        bottomWrap.addView(bottomBar, FrameLayout.LayoutParams(minOf(dp(700), resources.displayMetrics.widthPixels - dp(20)).coerceAtLeast(dp(300)), -2, Gravity.CENTER))
+        chatComposer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE; setPadding(dp(12), dp(8), dp(12), dp(10)); background = shape(Color.WHITE, 18, stroke) }
+        val composerWrap = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        composerWrap.addView(chatComposer, FrameLayout.LayoutParams(contentWidth, -2, Gravity.CENTER))
+        root.addView(composerWrap)
+
+        val destinations = listOf("Overview" to "\u2302", "Modules" to "\u25a6", "Lessons" to "\u25b6", "Messages" to "\u2709")
         destinations.forEach { (label, symbol) ->
-            val tab = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4)); minimumHeight = dp(56)
-                isFocusable = true
+            val tab = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(3), 0, dp(3)); minimumHeight = dp(56); isFocusable = true }
+            val iconFrame = FrameLayout(this)
+            iconFrame.addView(text(symbol, 21f, cyan, true).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1))
+            val badgeColor = when (label) { "Modules" -> badgeModule; "Lessons" -> badgeLesson; "Messages" -> badgeMessage; else -> badgeModule }
+            val badge = text("", 10f, Color.WHITE, true).apply {
+                gravity = Gravity.CENTER; minWidth = dp(20); minHeight = dp(20); setPadding(dp(4), 0, dp(4), 0)
+                background = shape(badgeColor, 12); visibility = View.GONE
             }
-            tab.addView(text(symbol, 21f, cyan, true).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(1)) })
+            iconFrame.addView(badge, FrameLayout.LayoutParams(-2, dp(20), Gravity.TOP or Gravity.END).apply { topMargin = dp(-3); rightMargin = dp(7) })
+            navBadges[label] = badge
+            tab.addView(iconFrame, LinearLayout.LayoutParams(-1, dp(28)))
             tab.addView(text(label, 11f, muted).apply { gravity = Gravity.CENTER })
             tab.setOnClickListener {
                 when (label) {
@@ -248,12 +373,183 @@ class MainActivity : Activity() {
             navTabs[label] = tab
             bottomBar.addView(tab, LinearLayout.LayoutParams(0, dp(55), 1f))
         }
-        root.addView(bottomBar)
+        root.addView(bottomWrap)
         frame.addView(root, FrameLayout.LayoutParams(-1, -1))
         drawerLayer = FrameLayout(this).apply { visibility = View.GONE }
         frame.addView(drawerLayer, FrameLayout.LayoutParams(-1, -1))
+        updateGate = FrameLayout(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.argb(248, 7, 15, 25))
+            isClickable = true
+            isFocusable = true
+        }
+        frame.addView(updateGate, FrameLayout.LayoutParams(-1, -1))
         setContentView(frame)
         applyLearnerInsets(window, frame)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedVersionCode(): Long {
+        val packageInfo = packageManager.getPackageInfo(packageName, 0)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            packageInfo.longVersionCode
+        } else {
+            packageInfo.versionCode.toLong()
+        }
+    }
+
+    private fun checkForRequiredUpdate(showLoading: Boolean = true) {
+        if (!::updateGate.isInitialized || updateCheckInFlight) return
+        updateCheckInFlight = true
+        if (updateRequiredVersion > installedVersionCode()) {
+            showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
+        } else if (showLoading) {
+            showUpdateChecking()
+        }
+        thread(name = "arounus-update-check") {
+            var published: JSONObject? = null
+            try {
+                val url = URL("$base/static/downloads/android-latest.json?check=${System.currentTimeMillis()}")
+                val connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0")
+                    setRequestProperty("Pragma", "no-cache")
+                }
+                try {
+                    if (connection.responseCode == HttpURLConnection.HTTP_OK) {
+                        published = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            } catch (_: Exception) {
+                // Keep a previously known required update locked; otherwise let learners continue if the site is unreachable.
+            }
+            runOnUiThread {
+                updateCheckInFlight = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val localVersion = installedVersionCode()
+                val latest = published
+                if (latest != null) {
+                    val remoteVersion = latest.optLong("versionCode", 0L)
+                    if (remoteVersion > localVersion && latest.optBoolean("required", true)) {
+                        updateRequiredVersion = remoteVersion
+                        updateRequiredName = latest.optString("versionName", "").ifBlank { "version $remoteVersion" }
+                        updateDownloadUrl = trustedUpdateDownloadUrl(latest.optString("downloadUrl", ""))
+                        getSharedPreferences("student_app_updates", MODE_PRIVATE).edit()
+                            .putLong("required_version_code", updateRequiredVersion)
+                            .putString("required_version_name", updateRequiredName)
+                            .putString("download_url", updateDownloadUrl)
+                            .apply()
+                    } else if (remoteVersion > 0L && (remoteVersion <= localVersion || !latest.optBoolean("required", true))) {
+                        getSharedPreferences("student_app_updates", MODE_PRIVATE).edit().clear().apply()
+                        updateRequiredVersion = 0L
+                        updateRequiredName = ""
+                        updateDownloadUrl = "$base/students/android/download"
+                    }
+                }
+                if (updateRequiredVersion > localVersion) {
+                    showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
+                } else {
+                    updateGate.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    private fun trustedUpdateDownloadUrl(candidate: String): String {
+        return try {
+            val uri = Uri.parse(candidate)
+            if (uri.scheme.equals("https", ignoreCase = true) && uri.host?.equals("arounus.com", ignoreCase = true) == true) {
+                uri.toString()
+            } else {
+                "$base/students/android/download"
+            }
+        } catch (_: Exception) {
+            "$base/students/android/download"
+        }
+    }
+
+    private fun showUpdateChecking() {
+        if (updateRequiredVersion > installedVersionCode()) {
+            showRequiredUpdate(updateRequiredName.ifBlank { "version $updateRequiredVersion" }, updateDownloadUrl)
+            return
+        }
+        updateGate.removeAllViews()
+        updateGate.visibility = View.VISIBLE
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(26), dp(28), dp(26), dp(28))
+            background = shape(panel, 24, stroke)
+        }
+        card.addView(ProgressBar(this), LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(18)
+        })
+        card.addView(text("Checking for updates", 23f, ink, true).apply { gravity = Gravity.CENTER }, margin(0, 8))
+        card.addView(text("Connecting to Arounus", 15f, muted).apply { gravity = Gravity.CENTER }, margin())
+        updateGate.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
+            leftMargin = dp(22)
+            rightMargin = dp(22)
+        })
+    }
+
+    private fun showRequiredUpdate(versionName: String, downloadUrl: String) {
+        activeLessonPlayer?.pause()
+        currentFocus?.let { focused ->
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(focused.windowToken, 0)
+            focused.clearFocus()
+        }
+        updateGate.removeAllViews()
+        updateGate.visibility = View.VISIBLE
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(26), dp(30), dp(26), dp(26))
+            background = shape(panel, 24, stroke)
+        }
+        card.addView(text("✦", 42f, cyan, true).apply { gravity = Gravity.CENTER }, margin(0, 8))
+        card.addView(text("Update Arounus Student", 24f, ink, true).apply {
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+        }, margin(0, 10))
+        card.addView(text("Version $versionName is ready. Install it to keep using Arounus Student.", 15f, muted).apply {
+            gravity = Gravity.CENTER
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+        }, margin(0, 22))
+        val downloadButton = text("Download update", 16f, baseBlue, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(15), dp(18), dp(15))
+            background = shape(cyan, 16)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Download and install the required Arounus Student update"
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trustedUpdateDownloadUrl(downloadUrl))))
+                } catch (_: Exception) {
+                    message("Could not open the Arounus download page.")
+                }
+            }
+        }
+        card.addView(downloadButton, margin(0, 14))
+        val retryButton = text("Check again", 15f, cyan, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { checkForRequiredUpdate() }
+        }
+        card.addView(retryButton, margin())
+        updateGate.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
+            leftMargin = dp(22)
+            rightMargin = dp(22)
+        })
     }
 
     private fun updateNavigation() {
@@ -267,15 +563,29 @@ class MainActivity : Activity() {
         navTabs.forEach { (label, tab) ->
             val selected = label == active
             tab.isSelected = selected
-            tab.background = if (selected) shape(Color.rgb(39, 45, 72), 16, chatLine) else null
-            (tab.getChildAt(0) as TextView).setTextColor(if (selected) cyan else muted)
+            tab.background = if (selected) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.rgb(198, 246, 233), Color.rgb(226, 249, 235))).apply {
+                cornerRadius = dp(16).toFloat()
+            } else null
+            val iconFrame = tab.getChildAt(0) as FrameLayout
+            (iconFrame.getChildAt(0) as TextView).setTextColor(if (selected) Color.rgb(16, 92, 79) else muted)
             val caption = tab.getChildAt(1) as TextView
-            caption.text = if (label == "Messages" && unreadNav > 0) "Messages · $unreadNav" else label
-            caption.setTextColor(if (selected) chatLime else muted)
-            tab.contentDescription = if (label == "Messages" && unreadNav > 0) "Messages, $unreadNav unread" else label
+            caption.setTextColor(if (selected) Color.rgb(16, 92, 79) else muted)
+            if (selected) caption.setTypeface(null, Typeface.BOLD) else caption.setTypeface(null, Typeface.NORMAL)
+            val count = when (label) {
+                "Modules" -> moduleUpdateCount
+                "Lessons" -> lessonUpdateCount
+                "Messages" -> unreadNav
+                else -> 0
+            }
+            navBadges[label]?.apply {
+                text = if (count > 99) "99+" else count.toString()
+                background = shape(when (label) { "Modules" -> badgeModule; "Lessons" -> badgeLesson; else -> badgeMessage }, 12)
+                visibility = if (count > 0) View.VISIBLE else View.GONE
+                contentDescription = count.toString() + " new " + label.lowercase(Locale.ROOT)
+            }
+            tab.contentDescription = if (count > 0) label + ", " + count + " new or unread" else label
         }
     }
-
     private fun closeDrawer() { drawerLayer.visibility = View.GONE; drawerLayer.removeAllViews() }
     private fun openClassroom(module: String? = null, tutorId: Int? = null) {
         enterRoute("live:${module.orEmpty()}:${tutorId ?: 0}") { openClassroom(module, tutorId) }
@@ -307,15 +617,18 @@ class MainActivity : Activity() {
         drawerLayer.removeAllViews()
         drawerLayer.addView(View(this).apply { setBackgroundColor(Color.argb(180, 1, 5, 15)); setOnClickListener { closeDrawer() } }, FrameLayout.LayoutParams(-1, -1))
         val width = minOf(dp(350), (resources.displayMetrics.widthPixels * 0.82f).toInt())
-        val drawer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(34), dp(22), dp(20)); background = shape(panel, 0) }
-        val drawerScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; background = shape(panel, 0) }
+        val drawer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(34), dp(22), dp(20)); background = shape(Color.WHITE, 0) }
+        val drawerScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; background = shape(Color.WHITE, 0) }
         drawerScroll.addView(drawer)
         drawerLayer.addView(drawerScroll, FrameLayout.LayoutParams(width, -1, Gravity.START))
         drawer.addView(text("AROUNUS", 13f, cyan, true))
         drawer.addView(text(getSharedPreferences("student", MODE_PRIVATE).getString("full_name", "Student") ?: "Student", 24f, ink, true), margin(14, 4))
         drawer.addView(text("Your account", 14f, muted), margin(0, 20))
         fun entry(symbol: String, label: String, action: () -> Unit) {
-            drawer.addView(text("$symbol    $label", 17f, ink).apply { setPadding(dp(10), dp(17), dp(10), dp(17)); setOnClickListener { closeDrawer(); action() } }, margin(4, 0))
+            drawer.addView(text("${iconFor("?", label)}    $label", 16f, ink).apply {
+                setPadding(dp(12), dp(15), dp(12), dp(15)); background = shape(Color.rgb(247, 249, 252), 15, stroke)
+                setOnClickListener { closeDrawer(); action() }
+            }, margin(4, 0))
         }
         if (accountType == "lecturer") {
             entry("C", "Chats") { showMessages() }
@@ -354,37 +667,199 @@ class MainActivity : Activity() {
         chatComposer.removeAllViews()
         pageScroll.setBackgroundColor(baseBlue)
         pageTitle.text = value
-        menuIcon.text = "☰"
+        menuIcon.text = "\u2630"
         menuIcon.contentDescription = "Open account menu"
         menuIcon.setOnClickListener { openDrawer() }
+        menuIcon.visibility = View.VISIBLE
+        searchIcon.text = "\u2315"
         searchIcon.visibility = if (accountType == "lecturer") View.INVISIBLE else View.VISIBLE
         if (auth) {
             val intro = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(24), dp(22), dp(24)); background = gradient()
+                orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(20), dp(20), dp(20)); background = gradient()
             }
-            intro.addView(text("AROUNUS   /   LEARNING", 12f, cyan, true))
-            intro.addView(text(value, 27f, Color.WHITE, true), margin(12, 5))
-            intro.addView(text("Big ideas start here. Keep going.", 15f, Color.rgb(228, 230, 252)))
-            body.addView(intro, margin(15, 7))
+            val identity = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val logo = ImageView(this).apply {
+                setImageResource(R.drawable.app_icon); scaleType = ImageView.ScaleType.CENTER_CROP
+                background = shape(Color.WHITE, 15); clipToOutline = true; contentDescription = "Arounus logo"
+            }
+            identity.addView(logo, LinearLayout.LayoutParams(dp(54), dp(54)))
+            val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(13), 0, 0, 0) }
+            brand.addView(text("AROUNUS", 12f, Color.WHITE, true))
+            brand.addView(text(if (value.contains("Tutor", true)) "TEACH  \u00b7  INSPIRE  \u00b7  GROW" else "LEARN  \u00b7  CONNECT  \u00b7  GROW", 9f, cyan, true), margin(3, 0))
+            identity.addView(brand)
+            intro.addView(identity)
+            intro.addView(text(value, 27f, Color.WHITE, true), margin(20, 5))
+            intro.addView(text(when {
+                value.contains("Create", true) -> "Your next chapter starts here."
+                value.contains("Reset", true) -> "A fresh start is only a few steps away."
+                value.contains("Tutor", true) -> "Make room for the next big idea."
+                else -> "Big ideas start here. Keep going."
+            }, 15f, Color.rgb(228, 239, 250)))
+            body.addView(intro, margin(10, 8))
         }
     }
     private fun field(hintText: String, password: Boolean = false): EditText = EditText(this).also {
-        it.hint = hintText; it.setHintTextColor(muted); it.setTextColor(ink); it.textSize = 16f
-        it.setSingleLine(true); it.minHeight = dp(54); it.setPadding(dp(16), dp(13), dp(16), dp(13)); it.background = shape(Color.rgb(27, 34, 57), 17, stroke)
+        it.hint = hintText; it.setHintTextColor(muted); it.setTextColor(ink); it.textSize = 15f
+        it.setSingleLine(true); it.minHeight = dp(56); it.setPadding(dp(17), dp(13), dp(17), dp(13)); it.background = shape(Color.WHITE, 18, stroke)
+        it.setSelectAllOnFocus(false)
         if (password) it.inputType = 129
         body.addView(it, margin(8, 3))
     }
     private fun message(value: String) { status.text = value }
     private fun signedIn(): Boolean = token.isNotEmpty() || offlineSession
+    private fun hasValidatedInternet(): Boolean = runCatching {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        val network = manager.activeNetwork ?: return@runCatching false
+        val capabilities = manager.getNetworkCapabilities(network) ?: return@runCatching false
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
+    private fun registerNetworkObserver() {
+        runCatching {
+            getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+    private fun syncWhenOnline() {
+        if (!hasValidatedInternet() || accountType != "student") return
+        if (offlineSession) {
+            resumeOnlineSession()
+            return
+        }
+        if (token.isBlank()) return
+        syncOnOpen()
+        refreshVisibleOnlineContent()
+    }
+    private fun resumeOnlineSession() {
+        if (!hasValidatedInternet() || !offlineSession) return
+        val storedToken = getSharedPreferences("student", MODE_PRIVATE).getString("token", "").orEmpty()
+        if (storedToken.isBlank()) {
+            runOnUiThread {
+                if (!isDestroyed && offlineSession && hasValidatedInternet()) {
+                    showLogin()
+                    message("You're online. Sign in to sync your current learning.")
+                }
+            }
+            return
+        }
+        if (!resumingOnlineSession.compareAndSet(false, true)) return
+        val requestedOnScreen = screenVersion
+        thread {
+            val offlineAccount = studentNumber()
+            token = storedToken
+            refreshSessionIfNeeded()
+            val profile = runCatching { rawFetch("/student/me")?.let(::JSONObject) }.getOrNull()
+            val profileMatches = profile?.optString("student_number").orEmpty().equals(offlineAccount, ignoreCase = true)
+            runOnUiThread {
+                resumingOnlineSession.set(false)
+                if (isDestroyed || !hasValidatedInternet()) return@runOnUiThread
+                if (!profileMatches) {
+                    token = ""
+                    offlineSession = false
+                    if (profile != null) getSharedPreferences("student", MODE_PRIVATE).edit().remove("token").apply()
+                    showLogin()
+                    message("You're online. Sign in to sync your current learning.")
+                    return@runOnUiThread
+                }
+                offlineSession = false
+                message("Back online. Syncing your learning.")
+                syncPendingSubmissions()
+                syncOnOpen()
+                if (requestedOnScreen == screenVersion) refreshVisibleOnlineContent()
+            }
+        }
+    }
+    private fun refreshVisibleOnlineContent() {
+        val route = currentRoute ?: return
+        val safeToRefresh = route.key in setOf("home", "quiz-modules", "modules", "lessons", "results", "account", "premium", "search") ||
+            route.key.startsWith("module:")
+        if (safeToRefresh) runCatching { route.render() }
+    }
+    private fun badgeCountKey(section: String): String = "count:" + studentNumber() + ":" + section
+    private fun responseItems(payload: String): JSONArray? = runCatching {
+        val trimmed = payload.trimStart()
+        if (trimmed.startsWith("[")) JSONArray(trimmed) else JSONObject(trimmed).optJSONArray("items")
+    }.getOrNull()
+    private fun moduleFingerprints(items: JSONArray?): Set<String> {
+        val entries = mutableSetOf<String>()
+        for (index in 0 until (items?.length() ?: 0)) {
+            val module = items?.optJSONObject(index) ?: continue
+            val code = module.optString("module_code").trim()
+            if (code.isBlank()) continue
+            entries += "module|$code|${module.optString("module_name", code).trim()}"
+            val content = module.optJSONArray("search_items") ?: JSONArray()
+            for (itemIndex in 0 until content.length()) {
+                val item = content.optJSONObject(itemIndex) ?: continue
+                if (item.optString("type").equals("lesson", ignoreCase = true)) continue
+                entries += listOf("content", code, item.optString("type"), item.optString("id"),
+                    item.optString("title").take(180), item.optString("topic").take(120),
+                    item.optString("content_version")).joinToString("|")
+            }
+        }
+        return entries
+    }
+    private fun lessonFingerprints(items: JSONArray?): Set<String> {
+        val entries = mutableSetOf<String>()
+        for (index in 0 until (items?.length() ?: 0)) {
+            val lesson = items?.optJSONObject(index) ?: continue
+            entries += listOf("lesson", lesson.optString("id"), lesson.optString("module_code"),
+                lesson.optString("title").take(180), lesson.optString("topic").take(120),
+                lesson.optString("description").take(400), lesson.optString("created_at").take(48),
+                lesson.optString("content_version")).joinToString("|")
+        }
+        return entries
+    }
+    private fun updateContentSnapshot(section: String, current: Set<String>, viewed: Boolean = false) {
+        val account = studentNumber()
+        if (account.isBlank()) return
+        val route = currentRoute?.key.orEmpty()
+        val isVisible = viewed || when (section) {
+            "modules" -> route == "quiz-modules" || route.startsWith("module:") || route.startsWith("quiz:")
+            "lessons" -> route == "lessons" || route.startsWith("lesson:")
+            else -> false
+        }
+        synchronized(updateBadgeLock) {
+            val key = "snapshot:$account:$section"
+            val previous = updateBadgePrefs.getStringSet(key, null)?.toSet()
+            val oldCount = updateBadgePrefs.getInt("count:$account:$section", 0)
+            val added = if (previous == null) 0 else current.count { it !in previous }
+            val removed = if (previous == null) 0 else previous.count { it !in current }
+            val changedItems = maxOf(added, removed)
+            val nextCount = if (isVisible) 0 else (oldCount + changedItems).coerceAtMost(99)
+            updateBadgePrefs.edit().putStringSet(key, current.toSet()).putInt("count:$account:$section", nextCount).apply()
+            when (section) {
+                "modules" -> moduleUpdateCount = nextCount
+                "lessons" -> lessonUpdateCount = nextCount
+            }
+        }
+        sessionHandler.post { if (!isDestroyed) updateNavigation() }
+    }
+    private fun updateUnreadMessageBadge(count: Int) {
+        val safeCount = count.coerceAtLeast(0)
+        synchronized(updateBadgeLock) {
+            unreadNav = safeCount
+            updateBadgePrefs.edit().putInt(badgeCountKey("messages"), safeCount).apply()
+        }
+        sessionHandler.post { if (!isDestroyed) updateNavigation() }
+    }
     private fun syncOnOpen() {
-        if (accountType != "student" || token.isBlank() || offlineSession) return
+        if (accountType != "student" || token.isBlank() || offlineSession || !hasValidatedInternet()) return
         thread {
             refreshSessionIfNeeded()
             if (rawFetch("/student/me") == null) return@thread
             syncPendingSubmissions()
             val number = studentNumber()
-            for (path in listOf("/student/quiz-modules", "/student/lessons")) {
-                rawFetch(path)?.let { offlineLibrary.put(number, path, "", it) }
+            rawFetch("/student/quiz-modules")?.let { payload ->
+                offlineLibrary.put(number, "/student/quiz-modules", "", payload)
+                updateContentSnapshot("modules", moduleFingerprints(responseItems(payload)))
+            }
+            rawFetch("/student/lessons")?.let { payload ->
+                offlineLibrary.put(number, "/student/lessons", "", payload)
+                updateContentSnapshot("lessons", lessonFingerprints(responseItems(payload)))
+            }
+            rawFetch("/student/messages/unread")?.let { payload ->
+                val count = runCatching { JSONObject(payload).optInt("count") }.getOrDefault(0)
+                updateUnreadMessageBadge(count)
             }
             val module = activeModule
             if (module.isNotBlank()) syncActiveModule(module, false)
@@ -453,31 +928,50 @@ class MainActivity : Activity() {
     }
     private fun button(label: String, action: () -> Unit) {
         body.addView(Button(this).apply {
-            text = label; textSize = 15f; isAllCaps = false; setTypeface(null, Typeface.BOLD); minHeight = dp(52)
-            setTextColor(baseBlue); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(cyan, Color.rgb(126, 245, 192))).apply { cornerRadius = dp(18).toFloat() }; backgroundTintList = null
-            elevation = dp(2).toFloat(); setOnClickListener { action() }
-        }, margin(10, 2))
+            text = label; textSize = 15f; isAllCaps = false; setTypeface(null, Typeface.BOLD); minHeight = dp(54)
+            setTextColor(Color.rgb(8, 28, 38)); background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(cyan, Color.rgb(143, 248, 193))).apply { cornerRadius = dp(18).toFloat() }; backgroundTintList = null
+            elevation = dp(3).toFloat(); stateListAnimator = null; setOnClickListener { action() }
+        }, margin(12, 3))
     }
     private fun secondaryButton(label: String, action: () -> Unit) {
         body.addView(Button(this).apply {
             text = label; textSize = 14f; isAllCaps = false; setTextColor(ink); minHeight = dp(49)
-            background = shape(Color.rgb(30, 37, 62), 17, stroke); backgroundTintList = null; setOnClickListener { action() }
+            background = shape(Color.rgb(247, 249, 252), 17, stroke); backgroundTintList = null; stateListAnimator = null; setOnClickListener { action() }
         }, margin(8, 2))
     }
-    private fun line(value: String) { body.addView(text(value, 16f, muted).apply { setPadding(dp(2), dp(10), dp(2), dp(10)) }) }
+    private fun authLinks(vararg actions: Pair<String, () -> Unit>) {
+        val links = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        actions.forEach { (label, action) ->
+            links.addView(text(label, 13f, violet, true).apply {
+                gravity = Gravity.CENTER; setPadding(dp(8), dp(12), dp(8), dp(12)); isClickable = true; isFocusable = true
+                setOnClickListener { action() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        body.addView(links, margin(4, 2))
+    }
+    private fun line(value: String) { body.addView(text(value, 15f, muted).apply { setPadding(dp(2), dp(8), dp(2), dp(8)) }) }
     private fun emptyState(symbol: String, title: String, detail: String) {
         val view = card().apply { gravity = Gravity.CENTER; setPadding(dp(26), dp(34), dp(26), dp(34)) }
-        view.addView(text(symbol, 34f, cyan, true).apply { gravity = Gravity.CENTER })
+        view.addView(text(iconFor(symbol, title), 34f, accentFor(title), true).apply { gravity = Gravity.CENTER })
         view.addView(text(title, 20f, ink, true).apply { gravity = Gravity.CENTER }, margin(12, 4))
         view.addView(text(detail, 15f, muted).apply { gravity = Gravity.CENTER })
     }
     private fun featureCard(symbol: String, title: String, detail: String, container: LinearLayout = body, action: () -> Unit) {
-        val view = card(container).apply { setOnClickListener { action() }; isFocusable = true; background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(panel, Color.rgb(27, 33, 57))).apply { cornerRadius = dp(22).toFloat(); setStroke(dp(1), stroke) } }
+        val accent = accentFor(title)
+        val view = card(container).apply {
+            setOnClickListener { action() }; isFocusable = true
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.WHITE, Color.rgb(249, 251, 254))).apply { cornerRadius = dp(23).toFloat(); setStroke(dp(1), stroke) }
+            setPadding(dp(15), dp(15), dp(15), dp(15))
+        }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        row.addView(text(symbol, 22f, cyan, true).apply { gravity = Gravity.CENTER; background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(35, 70, 99), Color.rgb(61, 47, 108))).apply { cornerRadius = dp(16).toFloat() } }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        row.addView(text(iconFor(symbol, title), 22f, accent, true).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.argb(38, Color.red(accent), Color.green(accent), Color.blue(accent)), Color.rgb(243, 246, 251))).apply { cornerRadius = dp(16).toFloat() }
+        }, LinearLayout.LayoutParams(dp(52), dp(52)))
         val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(6), 0) }
-        copy.addView(text(title, 16f, ink, true)); copy.addView(text(detail, 13f, muted), margin(4, 0))
-        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(text("›", 28f, cyan))
+        copy.addView(text(title, 16f, ink, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+        copy.addView(text(detail, 13f, muted).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }, margin(4, 0))
+        row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(text("\u203a", 27f, accent, true))
         view.addView(row)
     }
     private fun showSearch() {
@@ -485,6 +979,7 @@ class MainActivity : Activity() {
         enterRoute("search") { showSearch() }
         heading("Search learning")
         val input = field("Search a subject, topic or title")
+        input.setText(activeSearchQuery)
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(results, margin(12, 0))
         request("/student/quiz-modules") { data ->
@@ -524,7 +1019,10 @@ class MainActivity : Activity() {
             }
             input.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render(s?.toString().orEmpty())
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    activeSearchQuery = s?.toString().orEmpty()
+                    render(activeSearchQuery)
+                }
                 override fun afterTextChanged(s: Editable?) = Unit
             })
             render(input.text.toString())
@@ -550,15 +1048,22 @@ class MainActivity : Activity() {
             }
         }
         secondaryButton("Use saved learning offline") {
+            if (hasValidatedInternet()) {
+                message("You're online. Sign in to load and sync current learning.")
+                return@secondaryButton
+            }
             val result = offlineLibrary.authenticate(identifier.text.toString(), password.text.toString().toCharArray())
             if (result == null) { showError("Sign in online once on this device before using offline learning."); return@secondaryButton }
             token = ""; offlineSession = true
-            getSharedPreferences("student", MODE_PRIVATE).edit().putString("student_number", result.first).putString("full_name", result.second).remove("token").apply()
+            val prefs = getSharedPreferences("student", MODE_PRIVATE)
+            val sessionFor = prefs.getString("student_number", "").orEmpty()
+            val edit = prefs.edit().putString("student_number", result.first).putString("full_name", result.second)
+            if (!sessionFor.equals(result.first, ignoreCase = true)) edit.remove("token")
+            edit.apply()
             showHome()
         }
-        secondaryButton("Tutor sign in") { showTutorLogin() }
-        secondaryButton("Create student account") { showRegister() }
-        secondaryButton("Forgot password?") { showReset() }
+        authLinks("Create account" to { showRegister() }, "Tutor sign in" to { showTutorLogin() })
+        authLinks("Forgot password?" to { showReset() })
     }
 
     private fun showTutorLogin() {
@@ -656,6 +1161,11 @@ class MainActivity : Activity() {
         if (!signedIn()) { showLogin(); return }
         enterRoute("home") { showHome() }
         heading("Learning")
+        if (offlineSession && hasValidatedInternet()) {
+            line("You're online. Syncing your current learning…")
+            resumeOnlineSession()
+            return
+        }
         fun display(profile: JSONObject) {
             val number = profile.optString("student_number")
             val name = profile.optString("full_name").ifBlank { "Student" }
@@ -665,22 +1175,37 @@ class MainActivity : Activity() {
                 showModules(); return
             }
             if (!offlineSession) learnerFetch("/${chatRolePath()}/messages/unread") { value ->
-                unreadNav = value?.optInt("count") ?: unreadNav
+                if (value != null) updateUnreadMessageBadge(value.optInt("count"))
                 updateNavigation()
             }
             val hero = card().apply {
-                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(chatDark, Color.rgb(73, 50, 129)))
-                    .apply { cornerRadius = dp(24).toFloat() }
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(103, 71, 184), Color.rgb(42, 131, 144), Color.rgb(23, 40, 66)))
+                    .apply { cornerRadius = dp(27).toFloat() }
             }
-            hero.addView(text("Hi, ${name.trim().substringBefore(' ')}", 30f, Color.WHITE, true))
-            hero.addView(text("Your next win starts right here.", 14f, Color.rgb(225, 226, 248)), margin(4, 2))
-            val progress = text(if (offlineSession) "Saved learning is available offline." else "Loading your progress…", 15f, Color.rgb(237, 223, 255))
+            hero.addView(text("YOUR STUDY SPACE  \u2726", 10f, Color.rgb(203, 255, 235), true))
+            hero.addView(text("Hi, ${name.trim().substringBefore(' ')}", 29f, Color.WHITE, true), margin(10, 0))
+            hero.addView(text("Your next win starts right here.", 14f, Color.rgb(232, 237, 255)), margin(3, 3))
+            val progress = text(if (offlineSession) "Saved learning is available offline." else "Loading your progress.", 14f, Color.rgb(237, 244, 255))
             hero.addView(progress, margin(5, 0))
             val meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 visibility = View.GONE
-                progressTintList = android.content.res.ColorStateList.valueOf(chatLime)
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(221, 249, 142))
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.argb(85, 255, 255, 255))
             }
             hero.addView(meter, LinearLayout.LayoutParams(-1, dp(12)).apply { topMargin = dp(9) })
+            val quick = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            fun quickPick(label: String, symbol: String, action: () -> Unit) {
+                quick.addView(text("$symbol  $label", 12f, ink, true).apply {
+                    gravity = Gravity.CENTER; setPadding(dp(13), dp(10), dp(13), dp(10)); isClickable = true; isFocusable = true
+                    background = shape(Color.rgb(247, 249, 252), 15, stroke); setOnClickListener { action() }
+                }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(7) })
+            }
+            quickPick("Modules", "\u25a6") { showQuizModules() }
+            quickPick("Study buddy", "\u2727") { showModuleRobot() }
+            quickPick("Chats", "\u2709") { showMessages() }
+            val quickScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(quick) }
+            body.addView(text("JUMP BACK IN", 10f, muted, true), margin(4, 0))
+            body.addView(quickScroll, margin(6, 2))
             var modules: List<JSONObject>? = null
             var results: List<JSONObject>? = null
             fun updateProgress() {
@@ -918,18 +1443,18 @@ class MainActivity : Activity() {
         heading("My modules")
         if (!offlineSession) secondaryButton("Manage subjects") { showModules() }
         request("/student/quiz-modules") { data ->
-            val modules = data.optJSONArray("items").objects().filter { !offlineSession || it.optString("module_code") == activeModule }
-            if (modules.isEmpty()) emptyState("▤", "No modules available", if (offlineSession) "Open a module online before studying it offline." else "Choose your subjects to see their learning material.")
+            val allModules = data.optJSONArray("items")
+            val modules = allModules.objects().filter { !offlineSession || it.optString("module_code") == activeModule }
+            if (!offlineSession && hasValidatedInternet()) updateContentSnapshot("modules", moduleFingerprints(allModules), viewed = true)
+            if (modules.isEmpty()) emptyState("?", "No modules available", if (offlineSession) "Open a module online before studying it offline." else "Choose your subjects to see their learning material.")
             modules.forEach { item ->
                 val code = item.optString("module_code")
                 val name = item.optString("module_name", code)
-                featureCard("▤", name, "${item.optInt("quiz_count")} assessments · ${item.optInt("lesson_count")} lessons") {
-                    showModuleContent(code, moduleName = name)
-                }
+                val detail = item.optInt("quiz_count").toString() + " assessments · " + item.optInt("lesson_count") + " lessons"
+                featureCard("?", name, detail) { showModuleContent(code, moduleName = name) }
             }
         }
     }
-
     private fun showModuleContent(
         code: String, tutorId: Int? = null, tutorName: String = "", section: String = "", moduleName: String = code
     ) {
@@ -1035,9 +1560,10 @@ class MainActivity : Activity() {
         val account = studentNumber()
         val title = quiz.optString("title", "Quiz")
         learnerFetch(path) { remote ->
-            val local = runCatching { offlineLibrary.get(account, path)?.let(::JSONObject) }.getOrNull()
-            val draft = if (remote == null || learnerTimestamp(local?.optString("updated_at").orEmpty()) >
-                learnerTimestamp(remote.optString("updated_at"))) local else remote
+            val allowOfflineDraft = offlineSession || !hasValidatedInternet()
+            val local = if (allowOfflineDraft) runCatching { offlineLibrary.get(account, path)?.let(::JSONObject) }.getOrNull() else null
+            val draft = if (allowOfflineDraft && (remote == null || learnerTimestamp(local?.optString("updated_at").orEmpty()) >
+                learnerTimestamp(remote.optString("updated_at")))) local else remote
             val saved = draft?.optJSONArray("answers").objects().associate { it.optInt("question_id") to it.optString("answer") }
             if (remote != null && draft === remote && saved.isNotEmpty()) {
                 val stored = remote.toString()
@@ -1304,13 +1830,15 @@ class MainActivity : Activity() {
             data.optJSONArray("items").objects().forEach { module ->
                 val code = module.optString("module_code")
                 val name = if (module.optBoolean("is_app_guide")) "Arounus guide" else module.optString("module_name", code)
-                featureCard("▶", name, "${module.optInt("lesson_count")} lessons") {
+                featureCard("?", name, module.optInt("lesson_count").toString() + " lessons") {
                     showModuleContent(code, section = "Video lessons", moduleName = name)
                 }
             }
         }
+        if (hasValidatedInternet()) request("/student/lessons") { data ->
+            updateContentSnapshot("lessons", lessonFingerprints(data.optJSONArray("items")), viewed = true)
+        }
     }
-
     private fun showLessonList(code: String, tutorId: Int? = null) {
         if (code == "AROUNUS" && !offlineSession) secondaryButton("Read the Arounus guide") {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/learning/guide")))
@@ -1580,11 +2108,11 @@ class MainActivity : Activity() {
             .put("student_name", profile.getString("full_name", "")).put("answers", answerArray)
     }
 
-    private val chatSurface = Color.rgb(24, 31, 53)
-    private val chatLine = Color.rgb(55, 63, 94)
-    private val chatLime = Color.rgb(224, 246, 126)
-    private val chatDark = Color.rgb(29, 35, 64)
-    private val chatMuted = Color.rgb(188, 181, 218)
+    private val chatSurface = Color.rgb(248, 250, 253)
+    private val chatLine = Color.rgb(224, 232, 241)
+    private val chatLime = Color.rgb(202, 244, 224)
+    private val chatDark = Color.rgb(24, 34, 57)
+    private val chatMuted = Color.rgb(100, 116, 139)
 
     private fun chatAction(label: String, size: Float, action: () -> Unit): TextView =
         text(label, size, chatDark, true).apply {
@@ -1639,7 +2167,7 @@ class MainActivity : Activity() {
         body.addView(list, margin(10, 0))
         request("/${chatRolePath()}/messages?summary=true") { data ->
             val items = data.optJSONArray("items") ?: JSONArray()
-            unreadNav = items.objects().sumOf { it.optInt("unread_count") }
+            updateUnreadMessageBadge(items.objects().sumOf { it.optInt("unread_count") })
             updateNavigation()
             fun render(query: String) {
                 list.removeAllViews()
@@ -1709,28 +2237,37 @@ class MainActivity : Activity() {
     private fun showContacts() {
         enterRoute("contacts") { showContacts() }
         heading("Find people")
-        line("Search active, approved student and tutor accounts by name.")
-        val search = field("Enter at least two letters")
+        line("All active students and tutors. Search by name or module code; codes appear as chat status.")
+        val search = field("Search names or module codes")
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(results, margin(6, 0))
         chatContact("Arounus Admin", "Learning support and account help") { showConversation("admin", 0, "Arounus Admin") }
-        button("Search people") {
-            val query = search.text.toString().trim()
-            if (query.length < 2) { message("Enter at least two letters to search."); return@button }
+        var people = JSONArray()
+        fun render(queryText: String) {
+            val query = queryText.trim()
             results.removeAllViews()
-            request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
-                val items = data.optJSONArray("items") ?: JSONArray()
-                if (items.length() == 0) results.addView(text("No active accounts matched. Try another name.", 14f, muted).apply { setPadding(0, dp(16), 0, dp(10)) })
-                for (i in 0 until items.length()) {
-                    val person = items.optJSONObject(i) ?: continue
-                    val name = person.optString("full_name", "Arounus member")
-                    val kind = person.optString("type")
-                    val modules = person.optJSONArray("module_codes") ?: JSONArray()
-                    val detail = (if (kind == "lecturer") "Tutor" else "Student") +
-                        if (modules.length() > 0) " · " + (0 until minOf(3, modules.length())).joinToString(" · ") { modules.optString(it) } else ""
-                    chatContact(name, detail) { showConversation(kind, person.optInt("id"), name) }
-                }
+            val found = (0 until people.length()).mapNotNull { people.optJSONObject(it) }.filter { person ->
+                query.isBlank() || person.optString("full_name").contains(query, true) ||
+                    person.optString("type").contains(query, true) ||
+                    (person.optJSONArray("module_codes") ?: JSONArray()).objects().any { it.toString().contains(query, true) }
             }
+            if (found.isEmpty()) results.addView(text("No active accounts matched. Try another name or module code.", 14f, muted).apply { setPadding(0, dp(16), 0, dp(10)) })
+            found.forEach { person ->
+                val name = person.optString("full_name", "Arounus member")
+                val kind = person.optString("type")
+                val modules = (person.optJSONArray("module_codes") ?: JSONArray()).objects().map { it.toString() }
+                val role = if (kind == "lecturer") "Tutor" else "Student"
+                chatContact(name, role) { showConversation(kind, person.optInt("id"), name, moduleCodes = modules) }
+            }
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = render(s?.toString().orEmpty())
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        request("/${chatRolePath()}/message-people") { data ->
+            people = data.optJSONArray("items") ?: JSONArray()
+            render(search.text.toString())
         }
     }
 
@@ -1768,19 +2305,22 @@ class MainActivity : Activity() {
         heading("Create group")
         val name = field("Group name")
         val moduleCode = field("Module code (optional)")
-        val search = field("Find students or tutors")
+        val search = field("Search names or module codes")
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(results, margin(4, 0))
         val chosen = linkedMapOf<String, JSONObject>()
         button("Search members") {
-            val query = search.text.toString().trim()
-            if (query.length < 2) { message("Enter at least two letters to search."); return@button }
+            val moduleFilter = moduleCode.text.toString().trim().uppercase(Locale.ROOT)
+            val query = search.text.toString().trim().ifBlank { moduleFilter }
+            if (query.length < 2) { message("Enter a name or module code to search."); return@button }
             results.removeAllViews()
             request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
-                val items = data.optJSONArray("items") ?: JSONArray()
-                if (items.length() == 0) results.addView(text("No active accounts matched.", 14f, muted).apply { setPadding(0, dp(10), 0, dp(10)) })
-                for (i in 0 until items.length()) {
-                    val person = items.optJSONObject(i) ?: continue
+                val items = (data.optJSONArray("items") ?: JSONArray()).objects().filter { person ->
+                    moduleFilter.isBlank() || (person.optJSONArray("module_codes") ?: JSONArray()).objects()
+                        .any { it.toString().equals(moduleFilter, ignoreCase = true) }
+                }
+                if (items.isEmpty()) results.addView(text("No registered students or tutors matched this search and module.", 14f, muted).apply { setPadding(0, dp(10), 0, dp(10)) })
+                for (person in items) {
                     val key = person.optString("type") + ":" + person.optInt("id")
                     val check = CheckBox(this).apply {
                         text = person.optString("full_name") + " · " + person.optString("type")
@@ -1809,8 +2349,11 @@ class MainActivity : Activity() {
                     AlertDialog.Builder(this).setTitle("Rename group").setView(input).setNegativeButton("Cancel", null)
                         .setPositiveButton("Save") { _, _ -> request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("name", input.text.toString().trim())) { showChatGroups() } }.show()
                 }
-                1 -> selectGroupMember("Add member") { person ->
-                    request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("add_members", JSONArray().put(person))) { showChatGroups() }
+                1 -> request("/${chatRolePath()}/chat-groups/$groupId") { data ->
+                    val code = data.optJSONObject("group")?.optString("module_code").orEmpty()
+                    selectGroupMember("Add member", code) { person ->
+                        request("/${chatRolePath()}/chat-groups/$groupId", "PATCH", JSONObject().put("add_members", JSONArray().put(person))) { showChatGroups() }
+                    }
                 }
                 2 -> request("/${chatRolePath()}/chat-groups/$groupId") { data ->
                     val members = data.optJSONArray("members") ?: JSONArray()
@@ -1829,16 +2372,20 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun selectGroupMember(title: String, selected: (JSONObject) -> Unit) {
-        val input = EditText(this).apply { hint = "Search at least two letters"; setSingleLine(true) }
+    private fun selectGroupMember(title: String, moduleCode: String = "", selected: (JSONObject) -> Unit) {
+        val moduleFilter = moduleCode.trim().uppercase(Locale.ROOT)
+        val input = EditText(this).apply { hint = if (moduleFilter.isBlank()) "Search a name or module code" else "Search members of $moduleFilter"; setSingleLine(true) }
         AlertDialog.Builder(this).setTitle(title).setView(input).setNegativeButton("Cancel", null)
             .setPositiveButton("Search") { _, _ ->
-                val query = input.text.toString().trim()
-                if (query.length < 2) { message("Enter at least two letters."); return@setPositiveButton }
+                val query = input.text.toString().trim().ifBlank { moduleFilter }
+                if (query.length < 2) { message("Enter a name or module code."); return@setPositiveButton }
                 request("/${chatRolePath()}/message-people?q=${Uri.encode(query)}") { data ->
-                    val items = data.optJSONArray("items") ?: JSONArray()
-                    if (items.length() == 0) { message("No active accounts matched."); return@request }
-                    val people = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+                    val items = (data.optJSONArray("items") ?: JSONArray()).objects().filter { person ->
+                        moduleFilter.isBlank() || (person.optJSONArray("module_codes") ?: JSONArray()).objects()
+                            .any { it.toString().equals(moduleFilter, ignoreCase = true) }
+                    }
+                    if (items.isEmpty()) { message("No registered members matched this search and module."); return@request }
+                    val people = items
                     AlertDialog.Builder(this).setTitle("Choose a member").setItems(people.map { it.optString("full_name") + " · " + it.optString("type") }.toTypedArray()) { _, index ->
                         val person = people[index]
                         selected(JSONObject().put("member_type", person.optString("type")).put("member_id", person.optInt("id")))
@@ -1852,6 +2399,14 @@ class MainActivity : Activity() {
         enterRoute("group:$id") { showGroupThread(id, name, isAdmin) }
         heading(name)
         if (isAdmin) secondaryButton("Manage group") { manageChatGroup(id, name) }
+        secondaryButton("Leave group") {
+            AlertDialog.Builder(this).setTitle("Leave $name?")
+                .setMessage("You will stop receiving group messages. Another member becomes admin if you are the last admin; the group closes if you are the last member.")
+                .setNegativeButton("Stay", null)
+                .setPositiveButton("Leave") { _, _ ->
+                    request("/${chatRolePath()}/chat-groups/$id/leave", "POST") { showChatGroups() }
+                }.show()
+        }
         request("/${chatRolePath()}/chat-groups/$id") { data ->
             val messages = data.optJSONArray("items") ?: JSONArray()
             for (i in 0 until messages.length()) {
@@ -1871,13 +2426,13 @@ class MainActivity : Activity() {
     }
 
     private fun studyChip(container: LinearLayout, label: String, action: () -> Unit) {
-        val chip = text(label, 13f, Color.rgb(228, 230, 251), true).apply {
+        val chip = text(label, 13f, ink, true).apply {
             gravity = Gravity.CENTER
             minHeight = dp(42)
             setPadding(dp(15), dp(8), dp(15), dp(8))
             background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(Color.argb(48, 120, 224, 236)),
-                shape(Color.rgb(34, 41, 67), 18, Color.rgb(63, 72, 108)), null
+                android.content.res.ColorStateList.valueOf(Color.argb(32, Color.red(cyan), Color.green(cyan), Color.blue(cyan))),
+                shape(Color.rgb(247, 249, 252), 18, stroke), null
             )
             isFocusable = true
             contentDescription = label
@@ -1944,8 +2499,8 @@ class MainActivity : Activity() {
                 result.removeAllViews()
                 val answer = data.optString("answer").trim()
                 val answerCard = card(result).apply {
-                    background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(32, 39, 69), Color.rgb(27, 44, 64))).apply {
-                        cornerRadius = dp(23).toFloat(); setStroke(dp(1), Color.rgb(69, 83, 126))
+                    background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(244, 248, 253), Color.WHITE)).apply {
+                        cornerRadius = dp(23).toFloat(); setStroke(dp(1), stroke)
                     }
                 }
                 val answerTag = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -1985,8 +2540,8 @@ class MainActivity : Activity() {
                             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                             setPadding(dp(15), dp(14), dp(15), dp(14))
                             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                                if (kind == "live") intArrayOf(Color.rgb(28, 68, 66), Color.rgb(25, 43, 59)) else intArrayOf(Color.rgb(32, 37, 65), Color.rgb(27, 32, 54)))
-                                .apply { cornerRadius = dp(19).toFloat(); setStroke(dp(1), if (kind == "live") Color.rgb(55, 112, 102) else stroke) }
+                                if (kind == "live") intArrayOf(Color.rgb(232, 248, 240), Color.WHITE) else intArrayOf(Color.rgb(245, 247, 252), Color.WHITE))
+                                .apply { cornerRadius = dp(19).toFloat(); setStroke(dp(1), if (kind == "live") Color.rgb(190, 226, 207) else stroke) }
                             isFocusable = true
                             setOnClickListener {
                                 if (url.startsWith("/students?") && accountType == "student") {
@@ -2025,7 +2580,7 @@ class MainActivity : Activity() {
         button("Ask my study buddy") { ask(question.text.toString()) }
          val moduleChooser = Button(this).apply {
              text = "Choose one of my modules"; textSize = 14f; isAllCaps = false; setTextColor(ink); minHeight = dp(49)
-             background = shape(Color.rgb(30, 37, 62), 17, stroke); backgroundTintList = null
+             background = shape(Color.rgb(247, 249, 252), 17, stroke); backgroundTintList = null
          }
          body.addView(moduleChooser, margin(8, 2))
 
@@ -2047,17 +2602,26 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showConversation(type: String, id: Int, name: String, anonymousId: Int? = null) {
+    private fun showConversation(type: String, id: Int, name: String, anonymousId: Int? = null, moduleCodes: List<String>? = null) {
         val key = "conversation:$type:$id:${anonymousId ?: 0}"
         enterRoute(key) { showConversation(type, id, name, anonymousId) }
         heading(name)
+        if (type == "student" || type == "lecturer") {
+            val status = text(if (moduleCodes == null) "Loading registered modules…" else moduleStatus(type, moduleCodes), 13f, muted)
+            body.addView(status, margin(2, 4))
+            if (moduleCodes == null && id > 0) request("/${chatRolePath()}/message-people?person_type=${Uri.encode(type)}&person_id=$id") { data ->
+                val person = data.optJSONArray("items")?.optJSONObject(0)
+                val codes = (person?.optJSONArray("module_codes") ?: JSONArray()).objects().map { it.toString() }
+                status.text = moduleStatus(type, codes)
+            }
+        }
         val version = screenVersion
         menuIcon.text = "‹"
         menuIcon.contentDescription = "Back to chats"
         menuIcon.setOnClickListener { handleBack() }
         searchIcon.visibility = View.INVISIBLE
         bottomBar.visibility = View.GONE
-        pageScroll.setBackgroundColor(Color.rgb(13, 27, 29))
+        pageScroll.setBackgroundColor(Color.WHITE)
         if (anonymousId == null && type in setOf("student", "lecturer", "landlord", "admin")) {
             chatComposer.background = shape(chatSurface, 18, chatLine)
             chatComposer.visibility = View.VISIBLE
@@ -2199,8 +2763,18 @@ class MainActivity : Activity() {
                     requestMethod = "POST"; doOutput = true; setRequestProperty(chatTokenHeader(), token); setRequestProperty("Content-Type", "application/json")
                     outputStream.use { it.write(JSONObject().put("message_ids", readIds).toString().toByteArray(Charsets.UTF_8)) }
                 }.inputStream.close()
-            } }
+            }
+                rawFetch("/${chatRolePath()}/messages/unread")?.let { payload ->
+                    val count = runCatching { JSONObject(payload).optInt("count") }.getOrDefault(unreadNav)
+                    updateUnreadMessageBadge(count)
+                }
+            }
         }
+    }
+
+    private fun moduleStatus(type: String, moduleCodes: List<String>): String {
+        val role = if (type == "lecturer") "Tutor" else "Student"
+        return if (moduleCodes.isEmpty()) "$role · No registered modules" else "$role · ${moduleCodes.joinToString(" · ")}"
     }
 
     private fun watchMediaExpiry(version: Int, threadView: LinearLayout, rows: MutableMap<String, View>) {
@@ -2392,7 +2966,10 @@ class MainActivity : Activity() {
         val account = studentNumber()
         thread {
             val value = runCatching {
-                val payload = if (offlineSession) offlineLibrary.get(account, path) else {
+                val payload = if (offlineSession && !hasValidatedInternet()) offlineLibrary.get(account, path) else if (offlineSession) {
+                    resumeOnlineSession()
+                    null
+                } else {
                     refreshSessionIfNeeded()
                     rawFetch(path, notFoundAsEmpty = emptyOnNotFound)
                 }
@@ -2550,13 +3127,23 @@ class MainActivity : Activity() {
                 message(if (fromCache) "Saved offline copy" else "")
                 done(if (response.trimStart().startsWith("{")) JSONObject(response) else JSONObject().put("items", JSONArray(response)))
             }
+            if (offlineSession && hasValidatedInternet()) {
+                runOnUiThread { if (requestedOnScreen == screenVersion) message("Online connection found. Syncing with Arounus…") }
+                resumeOnlineSession()
+                return@thread
+            }
             if (offlineSession || (token.isBlank() && path !in setOf("/students/login", "/students/register", "/lecturers/login"))) {
-                if (method == "POST" && payload != null && Regex("^/(quiz|lesson)/[0-9]+/submit$").matches(path)) {
+                val internetAvailable = hasValidatedInternet()
+                if (!internetAvailable && method == "POST" && payload != null && Regex("^/(quiz|lesson)/[0-9]+/submit$").matches(path)) {
                     offlineLibrary.queue(account, path, payload.toString())
                     deliver("{\"queued_offline\":true}", true)
                     return@thread
                 }
-                if (saved != null) deliver(saved, true) else runOnUiThread { if (requestedOnScreen == screenVersion && finished.compareAndSet(false, true)) showError("This page has not been saved for offline use yet.") }
+                if (!internetAvailable && saved != null) deliver(saved, true) else runOnUiThread {
+                    if (requestedOnScreen == screenVersion && finished.compareAndSet(false, true)) {
+                        showError(if (internetAvailable) "Sign in online to sync your current learning." else "This page has not been saved for offline use yet.")
+                    }
+                }
                 return@thread
             }
             try {
@@ -2581,12 +3168,6 @@ class MainActivity : Activity() {
                     if (path == "/student/me") syncPendingSubmissions()
                     return@thread
                 }
-                if (code == 401 && saved != null) {
-                    token = ""; offlineSession = true
-                    getSharedPreferences("student", MODE_PRIVATE).edit().remove("token").apply()
-                    deliver(saved, true)
-                    return@thread
-                }
                 runOnUiThread {
                     if (requestedOnScreen != screenVersion || !finished.compareAndSet(false, true)) return@runOnUiThread
                     onFailure?.invoke()
@@ -2594,17 +3175,18 @@ class MainActivity : Activity() {
                     if (code == 404 && path.startsWith("/results/")) { message(""); line("No results yet.") }
                     else if (code == 401 && path !in setOf("/students/login", "/lecturers/login")) {
                         if (accountType == "lecturer") { token = ""; accountType = "student"; getSharedPreferences("student", MODE_PRIVATE).edit().remove("lecturer_token").remove("account_type").apply(); showLogin(); return@runOnUiThread }
-                        token = ""; offlineSession = true
+                        token = ""; offlineSession = false
                         getSharedPreferences("student", MODE_PRIVATE).edit().remove("token").apply()
-                        showError("Online session ended. Saved learning remains available; sign in again to sync.")
+                        showLogin()
+                        message("Online session ended. Sign in again to sync your learning.")
                     } else showError(detail.ifBlank { "Request failed ($code)." })
                 }
             } catch (e: Exception) {
-                if (saved != null) deliver(saved, true)
+                if (saved != null && !hasValidatedInternet()) deliver(saved, true)
                 else runOnUiThread {
                     if (requestedOnScreen == screenVersion && finished.compareAndSet(false, true)) {
                         onFailure?.invoke()
-                        showError("No connection. This page has not been saved offline yet.")
+                        showError(if (hasValidatedInternet()) "Arounus could not refresh this page. Saved offline content was not shown while online." else "No connection. This page has not been saved offline yet.")
                     }
                 }
             }
